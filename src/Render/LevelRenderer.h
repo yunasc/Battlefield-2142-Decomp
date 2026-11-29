@@ -981,7 +981,8 @@ private:
 	// TAA's jitter and the motion's views (before the view-projection is made).
 	void beginEnhancedFrame(const Camera& camera, uint32_t width, uint32_t height, bool overhead,
 		const Mat4& projection);
-	void renderCascades(SDL_GPUCommandBuffer* commands, const Camera& camera, const scene::LightSettings& lights,
+	// `commands` changes after the static atlas with BF2142_GPU_PASS_STATS (GpuPassStats.h).
+	void renderCascades(SDL_GPUCommandBuffer*& commands, const Camera& camera, const scene::LightSettings& lights,
 		float seconds, float aspect);
 	// Depth, then normals and motion, then the AO (the world pass reads it).
 	// `commands` changes between them with BF2142_GPU_PASS_STATS (GpuPassStats.h).

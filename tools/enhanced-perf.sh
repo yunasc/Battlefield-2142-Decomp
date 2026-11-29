@@ -26,7 +26,8 @@
 #    particleLights, glowOcclusion, actorRange, titanHullLods, clearWater,
 #    lightRank off); and retail and enhanced again with --nosound (the
 #    enhanced mode's sound occlusion).
-# 2. The GPU's time a pass: retail and enhanced again with
+# 2. The GPU's time a pass (the static cascade atlas, in the frames it is
+#    drawn again, apart from the dynamic one): retail and enhanced again with
 #    BF2142_GPU_PASS_STATS=5 (src/Render/GpuPassStats.h). Each pass is
 #    submitted alone and waited for, so these runs' frame rate is lower and
 #    left out; their pass times (ms mean/p95/max) are what they're for.

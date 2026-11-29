@@ -648,7 +648,7 @@ void LevelRenderer::resolveTaa(SDL_GPUCommandBuffer* commands)
 
 // ---- the cascaded shadows ---------------------------------------------------------
 
-void LevelRenderer::renderCascades(SDL_GPUCommandBuffer* commands, const Camera& camera,
+void LevelRenderer::renderCascades(SDL_GPUCommandBuffer*& commands, const Camera& camera,
 	const scene::LightSettings& lights, float seconds, float aspect)
 {
 	const scene::ShadowSettings defaults;
@@ -779,6 +779,7 @@ void LevelRenderer::renderCascades(SDL_GPUCommandBuffer* commands, const Camera&
 			drawAtlas(m_enh.cascadeStatic, true, drawTerrain,
 				drawTerrain && m_enh.staticMeshesValid ? m_enh.cascadeStaticMeshes : nullptr);
 			GpuPassStats::get().count(GpuPassStats::StaticAtlasDrawn);
+			commands = GpuPassStats::get().split(commands, GpuPassStats::StaticCascades); // timed apart from the dynamic one
 			m_enh.staticValid = true;
 			m_enh.staticInstances = m_instances.size();
 			std::copy(std::begin(m_enh.cascadeViewProjection), std::end(m_enh.cascadeViewProjection),

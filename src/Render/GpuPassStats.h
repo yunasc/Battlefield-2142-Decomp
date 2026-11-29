@@ -40,7 +40,8 @@ class GpuPassStats {
 public:
 	enum Pass {
 		Shadows,  // renderShadows: the single region's maps (retail's)
-		Cascades, // renderCascades: the enhanced atlases (dynamic every frame, static when it moved)
+		StaticCascades, // renderCascades: the static atlas (static meshes, terrain), in the frames it's drawn again
+		Cascades, // renderCascades: the dynamic atlas (cleared and drawn every frame) and the Titans' tiles
 		Depth,    // the enhanced prepass's depth (terrain, opaque meshes)
 		GBuffer,  // its normals, linear depth and camera motion (gbuffer.frag)
 		Motion,   // the moving meshes' and the first person's motion (TAA only)
@@ -192,7 +193,7 @@ public:
 		if (nowNs - m_windowStart < m_interval) {
 			return {};
 		}
-		static const char* const kNames[PassCount + 1] = {"shadows", "cascades", "depth", "gbuffer", "motion", "ao", "world",
+		static const char* const kNames[PassCount + 1] = {"shadows", "static-cascades", "cascades", "depth", "gbuffer", "motion", "ao", "world",
 			"taa", "overhead"};
 		const size_t frames = m_totals.size();
 		char line[200];
