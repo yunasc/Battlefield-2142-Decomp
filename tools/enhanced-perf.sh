@@ -3,13 +3,17 @@
 # (Metal on a Mac, Vulkan on Linux and Windows). Plays one demo again and
 # again, each time with one part of the enhanced mode off, and writes
 # everything to enhanced-perf-<host>/, with summary.txt to send back. From
-# anywhere in the repository:
+# the repository's root (beside source/):
 #
-#   bash tools/enhanced-perf.sh --game "$PWD/source/Battlefield 2142" --demo cerbere
+#   bash tools/enhanced-perf.sh --game "$PWD/source/Battlefield 2142"
 #
-# The demo and its camera file come from the README's Demos section
-# (--record-demo <name>; ./Demos/<name>.bf2142demo and <name>-def.bf2142cam).
-# Run it from the folder the Demos folder is in.
+# Without --demo it records its own the first time: a headless bot round
+# (--simulate, --enhanced, so its camera file films the bots) of --level
+# (Cerbere_Landing) in gpm_sp with --bots (15) for 120 s of game time, into
+# ./Demos/enhanced-perf.bf2142demo and its camera file, and plays that one
+# from then on (delete them to record again). --demo <name> plays one of
+# yours instead (./Demos/<name>.bf2142demo with its camera file; see the
+# README's Demos section).
 #
 # 1. The frame rate: each mode plays the demo for --seconds (45) with
 #    BF2142_FRAME_STATS=5, the first 10 s left out, and presents without
@@ -32,32 +36,30 @@
 #    submitted alone and waited for, so these runs' frame rate is lower and
 #    left out; their pass times (ms mean/p95/max) are what they're for.
 #
-# Options: --seconds N (45), --size WxH: the window, as the game's own
-# settings otherwise. --only "<mode> ...": just those modes.
+# Options: --seconds N (45), --only "<mode> ...": just those modes. The
+# window takes the game's own video settings.
 set -u -o pipefail
 
 GAME="${BF2142_GAME_DIR:-}"
 DEMO=""
+LEVEL="Cerbere_Landing"
+BOTS=15
 RUN_SECONDS=45
 ONLY=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--game) GAME="$2"; shift 2 ;;
 	--demo) DEMO="$2"; shift 2 ;;
+	--level) LEVEL="$2"; shift 2 ;;
+	--bots) BOTS="$2"; shift 2 ;;
 	--seconds) RUN_SECONDS="$2"; shift 2 ;;
 	--only) ONLY="$2"; shift 2 ;;
 	*) echo "unknown option $1" >&2; exit 2 ;;
 	esac
 done
-if [ -z "$GAME" ] || [ -z "$DEMO" ]; then
-	echo "usage: bash tools/enhanced-perf.sh --game <game folder> --demo <name> [--seconds N] [--only \"modes\"]" >&2
+if [ -z "$GAME" ]; then
+	echo "usage: bash tools/enhanced-perf.sh --game <game folder> [--demo <name>] [--level <name>] [--bots N] [--seconds N] [--only \"modes\"]" >&2
 	exit 2
-fi
-CAMERA="Demos/$DEMO-def.bf2142cam"
-[ -f "$CAMERA" ] || CAMERA="Demos/$DEMO.bf2142demo-def.bf2142cam"
-if [ ! -f "$CAMERA" ]; then
-	echo "no camera file for demo $DEMO in ./Demos (run from the folder Demos is in; record one as the README's Demos section says)" >&2
-	exit 1
 fi
 RUN_DIR="$PWD"
 
@@ -66,6 +68,23 @@ BUILD="$REPO/build/release"
 [ -f "$BUILD/build.ninja" ] || cmake -S "$REPO" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release || exit 1
 ninja -C "$BUILD" bf2142 || exit 1
 GAME_BIN="$BUILD/src/Main/bf2142"
+
+# The demo: the one named, else our own, recorded once.
+if [ -z "$DEMO" ]; then
+	DEMO="enhanced-perf"
+	if [ ! -f "Demos/$DEMO.bf2142demo" ]; then
+		mkdir -p Demos
+		echo "== recording Demos/$DEMO.bf2142demo: $LEVEL, gpm_sp, $BOTS bots, 120 s of game time (headless)"
+		"$GAME_BIN" --game "$GAME" +level "$LEVEL" +gameMode gpm_sp +mapSize 16 --bots "$BOTS" --simulate 120 --enhanced \
+			--record-demo "$DEMO" >"Demos/$DEMO-record.log" 2>&1 || { echo "recording failed, see Demos/$DEMO-record.log" >&2; exit 1; }
+	fi
+fi
+CAMERA="Demos/$DEMO-def.bf2142cam"
+[ -f "$CAMERA" ] || CAMERA="Demos/$DEMO.bf2142demo-def.bf2142cam"
+if [ ! -f "Demos/$DEMO.bf2142demo" ] || [ ! -f "$CAMERA" ]; then
+	echo "no Demos/$DEMO.bf2142demo with its camera file here (run from the repository's root; without --demo the script records its own)" >&2
+	exit 1
+fi
 
 OUT="$RUN_DIR/enhanced-perf-$(hostname -s 2>/dev/null || hostname)"
 mkdir -p "$OUT"
