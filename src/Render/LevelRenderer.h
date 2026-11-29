@@ -984,7 +984,8 @@ private:
 	void renderCascades(SDL_GPUCommandBuffer* commands, const Camera& camera, const scene::LightSettings& lights,
 		float seconds, float aspect);
 	// Depth, then normals and motion, then the AO (the world pass reads it).
-	void renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const Camera& camera, const Mat4& viewProjection,
+	// `commands` changes between them with BF2142_GPU_PASS_STATS (GpuPassStats.h).
+	void renderEnhancedPrepass(SDL_GPUCommandBuffer*& commands, const Camera& camera, const Mat4& viewProjection,
 		float seconds, float aspect);
 	// The same terrain as the color pass, culled against the light for casters.
 	void drawTerrainDepth(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, const Camera& camera,

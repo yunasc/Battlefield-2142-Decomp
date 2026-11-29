@@ -19,6 +19,7 @@
 //            objects' and the static meshes' plus the terrain's in two
 //            atlases, filtered with PCF (enhanced_shadow.glsl).
 #include "Render/Enhanced/EnhancedMath.h"
+#include "Render/GpuPassStats.h"
 #include "Render/LevelRenderer.h"
 #include "Render/MeshQueues.h"
 #include "Render/SceneMath.h"
@@ -320,12 +321,13 @@ void LevelRenderer::drawTerrainDepth(SDL_GPUCommandBuffer* commands, SDL_GPURend
 	}
 }
 
-void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const Camera& camera,
+void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer*& commands, const Camera& camera,
 	const Mat4& viewProjection, float seconds, float aspect)
 {
 	const GpuContext::EnhancedPipelines& p = m_gpu.enhancedPipelines();
 	const scene::RendererSettings switchDefaults;
 	const scene::RendererSettings& switches = m_sources && m_sources->renderer ? *m_sources->renderer : switchDefaults;
+	GpuPassStats& passStats = GpuPassStats::get(); // timed per pass (a command buffer each) when on
 	const float texel[4] = {1.0f / static_cast<float>(m_enh.size[0]), 1.0f / static_cast<float>(m_enh.size[1]),
 		static_cast<float>(m_enh.size[0]), static_cast<float>(m_enh.size[1])};
 	const auto fullscreen = [&](SDL_GPUTexture* target, SDL_GPUGraphicsPipeline* pipeline, const void* uniforms,
@@ -450,6 +452,7 @@ void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const 
 		}
 		SDL_EndGPURenderPass(pass);
 	}
+	commands = passStats.split(commands, GpuPassStats::Depth);
 
 	// The normals, the linear depth and the camera's motion.
 	{
@@ -477,6 +480,7 @@ void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const 
 		SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 		SDL_EndGPURenderPass(pass);
 	}
+	commands = passStats.split(commands, GpuPassStats::GBuffer);
 
 	// The moving meshes' motion, then the first person's (none: it rides the view).
 	if (m_enh.taa) {
@@ -589,6 +593,7 @@ void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const 
 			}
 			SDL_EndGPURenderPass(pass);
 		}
+		commands = passStats.split(commands, GpuPassStats::Motion);
 	}
 
 	// The ambient occlusion, then its pattern blurred away.
@@ -605,6 +610,7 @@ void LevelRenderer::renderEnhancedPrepass(SDL_GPUCommandBuffer* commands, const 
 		fullscreen(m_enh.aoRaw, p.gtao, &g, sizeof(g), {{m_enh.normalDepth, m_gpu.pointSampler()}});
 		fullscreen(m_enh.ao, p.aoBlur, texel, sizeof(texel),
 			{{m_enh.aoRaw, m_gpu.pointSampler()}, {m_enh.normalDepth, m_gpu.pointSampler()}});
+		commands = passStats.split(commands, GpuPassStats::Ao);
 	}
 }
 
@@ -772,6 +778,7 @@ void LevelRenderer::renderCascades(SDL_GPUCommandBuffer* commands, const Camera&
 			}
 			drawAtlas(m_enh.cascadeStatic, true, drawTerrain,
 				drawTerrain && m_enh.staticMeshesValid ? m_enh.cascadeStaticMeshes : nullptr);
+			GpuPassStats::get().count(GpuPassStats::StaticAtlasDrawn);
 			m_enh.staticValid = true;
 			m_enh.staticInstances = m_instances.size();
 			std::copy(std::begin(m_enh.cascadeViewProjection), std::end(m_enh.cascadeViewProjection),

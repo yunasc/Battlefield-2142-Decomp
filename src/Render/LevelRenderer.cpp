@@ -1,5 +1,6 @@
 #include "LevelRenderer.h"
 #include "FrameStats.h"
+#include "GpuPassStats.h"
 #include "BundledShadow.h"
 #include "DistanceFade.h"
 #include "OvergrowthLod.h"
@@ -4696,14 +4697,25 @@ void LevelRenderer::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, 
 			(heightmap ? heightmap->heightAt(camera.position.x, camera.position.z) : 0.0f));
 	}
 	const float aspect = static_cast<float>(target.width) / static_cast<float>(target.height);
+	// BF2142_GPU_PASS_STATS (GpuPassStats.h): from here to the post-production
+	// each pass goes into a command buffer of its own, timed by its fence;
+	// `commands` is the frame's own buffer again from GpuPassStats::finish on.
+	GpuPassStats& passStats = GpuPassStats::get();
+	if (passStats.enabled()) {
+		m_gpu.flushUploads(); // this frame's uploads ahead of the timed passes
+		commands = passStats.begin(m_gpu.device(), commands);
+	}
 	{
 		FrameStats::Scope timed(FrameStats::Shadows);
 		renderShadows(commands, camera, lights, seconds);
+		commands = passStats.split(commands, GpuPassStats::Shadows);
 		if (m_enh.csm) {
 			renderCascades(commands, camera, lights, seconds, aspect);
+			commands = passStats.split(commands, GpuPassStats::Cascades);
 		}
 	}
 	if (m_enh.prepass) {
+		FrameStats::Scope timed(FrameStats::Enhanced);
 		renderEnhancedPrepass(commands, camera, viewProjection, seconds, aspect);
 	}
 	m_enh.aoBound = m_enh.ssao; // the world's opaque draws take the AO
@@ -4727,6 +4739,9 @@ void LevelRenderer::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, 
 							   : SDL_GPU_STOREOP_RESOLVE;
 	};
 	colorTarget.store_op = worldStore();
+	if (worldColor == color) {
+		commands = passStats.abandon(commands); // the world pass draws into the swapchain: the frame's own buffer
+	}
 	SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1, &depthTarget);
 
 	// Sky dome around the camera, unlit and unfogged, behind everything.
@@ -5473,7 +5488,11 @@ void LevelRenderer::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, 
 		}
 		m_postSource = m_sceneColor;
 		if (m_enh.taa) {
+			commands = passStats.split(commands, GpuPassStats::World);
 			resolveTaa(commands); // m_postSource: the resolve
+			commands = passStats.finish(commands, GpuPassStats::Taa);
+		} else {
+			commands = passStats.finish(commands, GpuPassStats::World);
 		}
 		const PostUniforms postUniforms = preparePost(commands, cloaked);
 		SDL_GPUColorTargetInfo finalColor {};
@@ -5555,6 +5574,10 @@ void LevelRenderer::draw(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* color, 
 	SDL_EndGPURenderPass(pass);
 	endEnhancedFrame(camera, overheadOn);
 	m_gpu.setEnhancedLit(false); // the variants stay inside this frame
+	if (const std::string report = passStats.endFrame(target.width, target.height); !report.empty()) {
+		std::printf("%s\n", report.c_str());
+		std::fflush(stdout);
+	}
 }
 
 void LevelRenderer::drawFirstPerson(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass, const Camera& camera,

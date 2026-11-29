@@ -20,10 +20,11 @@ namespace dice::hfe::render {
 
 class FrameStats {
 public:
-	// Frame is the time between two endFrame calls; Overlay .. Shadows run inside Draw;
-	// Loads (first use of a mesh, texture, skeleton or animation) inside any of them.
+	// Frame is the time between two endFrame calls; Overlay .. Enhanced run inside Draw
+	// (Enhanced: the CPU's recording of the enhanced prepass); Loads (first use of a
+	// mesh, texture, skeleton or animation) inside any of them.
 	enum Stage { Frame, Events, Ticks, Sync, Acquire, Draw, Overlay, Menu, Particles, Prepare, Shadows, Submit, Loads,
-		StageCount };
+		Enhanced, StageCount };
 
 	explicit FrameStats(double intervalSeconds) : m_interval(static_cast<uint64_t>(intervalSeconds * 1e9)) {}
 
@@ -87,7 +88,7 @@ public:
 			return {};
 		}
 		static const char* const kNames[StageCount] = {"frame", "events", "ticks", "sync", "acquire", "draw", "overlay",
-			"menu", "particles", "prepare", "shadows", "submit", "loads"};
+			"menu", "particles", "prepare", "shadows", "submit", "loads", "enhanced"};
 		std::string hitch;
 		if (m_last != 0) {
 			m_current[Frame] = nowNs - m_last;

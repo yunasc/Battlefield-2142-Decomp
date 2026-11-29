@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace dice::hfe::render {
@@ -76,11 +77,29 @@ std::unique_ptr<GpuContext> GpuContext::create(SDL_Window* window, std::string& 
 		}
 		context->m_window = window;
 		context->m_colorFormat = SDL_GetGPUSwapchainTextureFormat(context->m_device, window);
-		// Which backend a slow machine runs (with BF2142_FRAME_STATS): nothing sets the
-		// swapchain's parameters, so SDL's defaults.
+		// Not retail: BF2142_PRESENT_MODE=immediate|mailbox presents without
+		// waiting for the display, so a frame rate is the frame's cost and not a
+		// divisor of the refresh (40 = 120 / 3); unset or anything else, SDL's
+		// default (vsync), as always.
+		const char* const wanted = std::getenv("BF2142_PRESENT_MODE");
+		const char* presentName = "vsync (default)";
+		if (wanted && (std::strcmp(wanted, "immediate") == 0 || std::strcmp(wanted, "mailbox") == 0)) {
+			const bool immediate = std::strcmp(wanted, "immediate") == 0;
+			const SDL_GPUPresentMode mode = immediate ? SDL_GPU_PRESENTMODE_IMMEDIATE : SDL_GPU_PRESENTMODE_MAILBOX;
+			if (SDL_WindowSupportsGPUPresentMode(context->m_device, window, mode)
+				&& SDL_SetGPUSwapchainParameters(context->m_device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode)) {
+				presentName = immediate ? "immediate (BF2142_PRESENT_MODE)" : "mailbox (BF2142_PRESENT_MODE)";
+			} else {
+				std::printf("gpu: present mode %s unsupported, vsync kept\n", wanted);
+			}
+		}
+		// Which backend a slow machine runs (with BF2142_FRAME_STATS).
 		if (FrameStats::get().enabled()) {
-			std::printf("gpu: driver %s, present mode vsync (default), mailbox %s\n", SDL_GetGPUDeviceDriver(context->m_device),
-				SDL_WindowSupportsGPUPresentMode(context->m_device, window, SDL_GPU_PRESENTMODE_MAILBOX) ? "supported" : "unsupported");
+			std::printf("gpu: driver %s, present mode %s, mailbox %s, immediate %s\n", SDL_GetGPUDeviceDriver(context->m_device),
+				presentName,
+				SDL_WindowSupportsGPUPresentMode(context->m_device, window, SDL_GPU_PRESENTMODE_MAILBOX) ? "supported" : "unsupported",
+				SDL_WindowSupportsGPUPresentMode(context->m_device, window, SDL_GPU_PRESENTMODE_IMMEDIATE) ? "supported"
+																										  : "unsupported");
 		}
 	}
 	if (!context->createPipelines(error, 1, context->m_singleSampled)) {

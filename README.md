@@ -440,6 +440,8 @@ Every join prints one `join:` line per stage, with the milliseconds since the co
 | `BF2142_ACCOUNT`, `BF2142_PASSWORD`, `BF2142_SOLDIER`, `BF2142_CDKEY` | Online credentials, instead of `bf2142-online.cfg`. |
 | `BF2142_FRAME_BENCH=<n>` | With `--screenshot`, print the mean cost of n rendered frames. |
 | `BF2142_FRAME_STATS=<seconds>` | Every `<seconds>` (5 if not a number; off when 0 or empty), print the main thread's time per frame stage (mean, 95th percentile and max, ms) and the frames over 50 ms. Also prints the GPU driver at startup. |
+| `BF2142_PRESENT_MODE=immediate\|mailbox` | Present without waiting for the display, so the frame rate isn't held to a divisor of the refresh rate (vsync, SDL's default, otherwise). For measuring. |
+| `BF2142_GPU_PASS_STATS=<seconds>` | Every `<seconds>`, print the GPU's time per render pass of the world (shadow maps, the enhanced mode's cascades, depth, G-buffer, motion, AO, the world pass, TAA; mean, 95th percentile and max, ms) and how often the static cascade atlas was drawn. Each pass is submitted and waited for alone, so the frame rate with it is lower: take the frame rate from a run without it. `tools/enhanced-perf.sh` runs a demo with each part of the enhanced mode off in turn and both of these. |
 | `BF2142_BOT_SEED=<n>` | The bots' random seed, to compare rounds. Without it the seed comes from the clock, as in the original, except under `--simulate`, whose rounds repeat. |
 | `BF2142_BOT_STATS=1` | Per-bot statistics at the end of a run. |
 | `BF2142_SOUND_LOG=1` | Print every sound played. |
