@@ -866,6 +866,7 @@ TEST(Titan_SuezDeploymentSelectsInteriorOnly)
 
 TEST(GameWorld_SpawnGroupsSuez902SplitAverageSelectionAndRoundReset)
 {
+	REMASTER_ONLY(); // vanilla Suez has no setGroup 5 split at CP 902
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
 	if (!gameDir) return;
 	TitanLevel level(gameDir, "Suez_Canal", 48, true, "mods/Project_Remaster_v17_Final");
@@ -1031,6 +1032,7 @@ TEST(GameWorld_SuezSP16HidesAiOnlyHumanMarkers)
 
 TEST(GameWorld_RemasterShuhiaSinglePlayerTitanSpawnGroup)
 {
+	REMASTER_ONLY(); // vanilla Shuhia_Taiba has no gpm_sp layer
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
 	if (!gameDir) return;
 	TitanLevel level(gameDir, "Shuhia_Taiba", 48, true, "mods/Project_Remaster_v17_Final", false, nullptr, "gpm_sp");
