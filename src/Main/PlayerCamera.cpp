@@ -1783,9 +1783,16 @@ bool PlayerCamera::hides(uint32_t object) const
 		return false;
 	}
 	if (!m_remote) {
-		// current()'s handles, without its full PlayerInfo (asked per object per frame).
+		// current()'s handles and checks, for the local player or the
+		// followed one (self()), without its full PlayerInfo (asked per
+		// object per frame).
 		game::GameWorld::PlayerHandles me;
-		if (!m_round.playerHandles(m_round.localPlayer(), me) || !m_round.player() || !m_round.playerBody() || !me.alive) {
+		if (!m_round.playerHandles(self(), me) || !me.alive) {
+			return false;
+		}
+		const bool found = m_subject < 0 ? m_round.player() && m_round.playerBody()
+										 : m_round.objects().find(me.soldier) && m_round.soldierBody(m_subject);
+		if (!found) {
 			return false;
 		}
 		return object == me.soldier || object == me.weapon || object == me.kit;
