@@ -38,7 +38,10 @@ TEST(EnhancedRender_EmpFlickerOptIn)
 {
 	using namespace dice::hfe;
 	const char* dir = std::getenv("BF2142_GAME_DIR");
-	if (!dir || !std::getenv("BF2142_RENDER_TEST_DIR")) return;
+	if (!dir || !std::getenv("BF2142_RENDER_TEST_DIR")) {
+		test::skipped() = true; // opt-in: BF2142_GAME_DIR and BF2142_RENDER_TEST_DIR
+		return;
+	}
 	CHECK(SDL_Init(SDL_INIT_VIDEO));
 	{
 		std::string error;
@@ -532,7 +535,10 @@ TEST(EnhancedRender_DecalsShowOnlyTheSideTheyFaceOptIn)
 {
 	using namespace dice::hfe;
 	const char* dir = std::getenv("BF2142_GAME_DIR");
-	if (!dir || !std::getenv("BF2142_RENDER_TEST_DIR")) return;
+	if (!dir || !std::getenv("BF2142_RENDER_TEST_DIR")) {
+		test::skipped() = true; // opt-in: BF2142_GAME_DIR and BF2142_RENDER_TEST_DIR
+		return;
+	}
 	CHECK(SDL_Init(SDL_INIT_VIDEO));
 	{
 		std::string error;
