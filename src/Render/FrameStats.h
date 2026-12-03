@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -67,7 +68,7 @@ public:
 	void add(Stage stage, uint64_t ns) { m_current[stage] += ns; }
 	void count(Counter counter, double amount) { m_counts[counter] += amount; }
 	// A load inside another (a mesh's textures) is named, not added again.
-	void load(const std::string& what, uint64_t ns, bool nested = false)
+	void load(std::string_view what, uint64_t ns, bool nested = false)
 	{
 		if (!nested) {
 			add(Loads, ns);
@@ -170,10 +171,15 @@ public:
 		return report;
 	}
 
-	// Times a first use of `what` (a mesh, texture, ...) as a load.
+	// Times a first use of `what` (a mesh, texture, ...) as a load. `what` is
+	// viewed, not copied: a literal or a string that outlives the scope (no
+	// copy on the load paths); a temporary string is refused.
 	class Load {
 	public:
-		explicit Load(const std::string& what) : m_what(what), m_start(get().enabled() ? now() : 0) { ++get().m_loadDepth; }
+		explicit Load(std::string_view what) : m_what(what), m_start(get().enabled() ? now() : 0) { ++get().m_loadDepth; }
+		explicit Load(const char* what) : Load(std::string_view(what)) {}
+		explicit Load(const std::string& what) : Load(std::string_view(what)) {}
+		explicit Load(std::string&&) = delete;
 		~Load()
 		{
 			FrameStats& stats = get();
@@ -186,7 +192,7 @@ public:
 		Load& operator=(const Load&) = delete;
 
 	private:
-		const std::string& m_what;
+		std::string_view m_what;
 		uint64_t m_start;
 	};
 
