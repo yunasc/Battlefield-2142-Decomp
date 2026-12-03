@@ -10,6 +10,7 @@
 #include "IO/File/FileManager.h"
 #include "TestMain.h"
 
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -174,6 +175,15 @@ TEST(Nametags_ShownDistanceSteps)
 	CHECK(nametags::shownDistance(500, 509) == 500);
 	CHECK(nametags::shownDistance(500, 510) == 510);
 	CHECK(nametags::shownDistance(-1, 20.9f) == 20); // truncated, as 0x100f0be0 / 0x100ef120
+	// A hostile server's positions: no undefined cast or overflow.
+	CHECK(nametags::shownDistance(-1, std::nanf("")) == 0);
+	CHECK(nametags::shownDistance(40, std::nanf("")) == 0);
+	CHECK(nametags::shownDistance(-1, INFINITY) == 1000000);
+	CHECK(nametags::shownDistance(-1, -INFINITY) == 0);
+	CHECK(nametags::shownDistance(-1, 3.0e38f) == 1000000);
+	CHECK(nametags::shownDistance(-1, -5.0f) == 0);
+	CHECK(nametags::shownDistance(INT_MAX, 1.0e9f) == 1000000);
+	CHECK(nametags::shownDistance(INT_MAX, 0) == 0);
 }
 
 // The projection into the 800 x 600 screen, and glueToEdge's circle.
