@@ -1890,6 +1890,78 @@ TEST(NetHost_TitanMobileSpawnGroupsAndInteriorSelection)
 	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
 }
 
+// The host's squad/vehicle/Titan ids (0xc0..0xff) and the round's own mobile
+// group ids share a range. A joined player's pick of one of the host's ids he
+// can't take (here another team's squad, whose id is the round's id for his
+// own Titan) is refused, not read as the round's id: he isn't put on a Titan.
+TEST(NetHost_UnmappedMobileSpawnGroupIdIsRefused)
+{
+	using namespace dice::hfe;
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	titantest::TitanLevel level(gameDir, "Suez_Canal", 48);
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::GameLogic logic;
+	logic.startRound();
+	level.world->setSpawnTime(0);
+	level.world->autoRespawn = false;
+	const auto titans = level.world->titans();
+	const auto pac = std::find_if(titans.begin(), titans.end(), [](const auto& titan) { return titan.team == 1; });
+	CHECK(pac != titans.end());
+	if (pac == titans.end()) return;
+	int roundId = -1;
+	for (const auto& group : level.world->spawnGroups(1)) {
+		if (group.mobileObject == pac->object) roundId = group.id;
+	}
+	CHECK(roundId >= 0xc0 && roundId <= 0xff);
+	if (roundId < 0xc0 || roundId > 0xff) return;
+	// The host hands out squad ids first: enough EU squads to cover the
+	// round's id for the PAC Titan.
+	for (int squad = 1; squad <= roundId - 0xc0 + 1; ++squad) {
+		const int leader = level.world->addPlayer("EU leader " + std::to_string(squad), 2, true);
+		CHECK(level.world->joinSquad(leader, squad));
+		CHECK(level.world->spawnSoldier(leader));
+	}
+	host::HostSetup setup;
+	setup.level = "Suez_Canal";
+	setup.gameMode = "gpm_ti";
+	setup.gamePort = setup.queryPort = 0;
+	host::HostedGame hosted(*level.world, logic, level.templates, setup);
+	CHECK(hosted.start());
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Stale group pick";
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	int rejected = 0;
+	client.onEvent = [&rejected](const net::GameEvent& e) {
+		net::PostRemoteInfo post;
+		rejected += net::parsePostRemote(e, post) && post.category == net::kMsgNetworkCategory
+			&& post.id == net::kNeSelectSpawnGroup;
+	};
+	const auto step = [&] {
+		client.update();
+		hosted.tick();
+		level.world->tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int player = client.world().localPlayer();
+	client.selectTeam(1);
+	game::GameWorld::PlayerInfo info;
+	CHECK(pumpUntil(step, [&] { return level.world->playerInfo(player, info) && info.team == 1; }));
+	CHECK(pumpUntil(step, [&] {
+		const auto* group = client.world().spawnGroup(roundId);
+		return group && group->team == 2 && group->squad > 0;
+	})); // on the wire the id is an EU squad's
+	client.selectSpawnGroup(roundId);
+	CHECK(pumpUntil(step, [&] { return rejected == 1; }));
+	for (int i = 0; i < 60; ++i) step();
+	CHECK(level.world->playerInfo(player, info) && !info.alive);
+	CHECK(level.world->spawnGroupChoice(player) != roundId);
+	client.disconnect();
+	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
+}
+
 // A joined client flooding Spotted (0x0050e910) with radio spots (0x2e):
 // of enemies, its own team, and ghosts that are no one's. The round's
 // spotted lists stay one entry per list and enemy, and are gone once

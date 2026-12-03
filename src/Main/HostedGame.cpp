@@ -1414,6 +1414,21 @@ void HostedGame::event(int id, const net::GameEvent& e)
 					taken = true;
 				}
 			}
+			if (!taken && group > 0x3f) {
+				// A squad, vehicle or Titan id (0xc0..0xff, ours) this player
+				// can't take: its group went, or it is another squad's. The
+				// round's own mobile group ids share that range, so it is
+				// never passed on: refused as an unavailable group (6/6 back
+				// reopens deployment, as the spawn refusal does).
+				client.spawnRequested = false;
+				m_round->cancelSpawnRequest(player);
+				sendTo(id, net::makePostRemote(net::kMsgNetworkCategory, net::kNeSelectSpawnGroup));
+				if (onLog) {
+					onLog("player " + std::to_string(player) + " asks for group " + std::to_string(group)
+						+ ", which he can't take: refused");
+				}
+				break;
+			}
 			if (!taken) {
 				// Control-point 6/6 ids are the spawn manager's compact group
 				// ids (0x00634e00), not the control point's authored id.
