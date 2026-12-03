@@ -4480,6 +4480,45 @@ TEST(Host_JoinedSpawnMarkersUseTheGroupMapBytes)
 	}
 }
 
+// A joined spawn pick goes with its group: removed, or its mobile compact id
+// (and with it its netId) taken by a later group, F3 must not send the new
+// group; the screen then stays open until the next pick (spawnPickLost).
+TEST(Host_JoinedSpawnPickForgetsItsGoneGroup)
+{
+	net::RemoteWorld world;
+	dice::hfe::world::ObjectTemplateManager templates;
+	dice::hfe::world::ObjectManager objects;
+	dice::hfe::game::GameWorld round(templates, objects);
+	std::map<uint16_t, uint32_t> ghostObjects;
+	host::RemoteHudWorld hud(world, round, ghostObjects);
+	net::SpawnGroupInfo apc;
+	apc.id = 0xc0;
+	apc.team = 1;
+	apc.hasPoints = true;
+	apc.netId = net::spawnGroupNetId(0xc0);
+	CHECK(!hud.chooseSpawn(0xc0)); // not received
+	CHECK(hud.chosenSpawnMarker == -1);
+	world.apply(net::makeCreateSpawnGroup(apc));
+	CHECK(hud.chooseSpawn(0xc0) && hud.chosenSpawnMarker == 0xc0 && hud.chosenSpawn == 0xc0 && !hud.spawnPickLost);
+	// A create of the id the group holds keeps the pick.
+	apc.mapX = 40;
+	world.apply(net::makeCreateSpawnGroup(apc));
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == 0xc0 && !hud.spawnPickLost);
+	// Removed, and another APC's group made under the same id before the
+	// next frame: the same id and netId, another group.
+	world.apply(net::makeRemoveSpawnGroup(0xc0, apc.netId));
+	world.apply(net::makeCreateSpawnGroup(apc));
+	CHECK(world.spawnGroup(0xc0) && world.spawnGroup(0xc0)->netId == apc.netId);
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == -1 && hud.chosenSpawn == -1 && hud.spawnPickLost);
+	// A new pick, then its group removed.
+	CHECK(hud.chooseSpawn(0xc0) && !hud.spawnPickLost);
+	world.apply(net::makeRemoveSpawnGroup(0xc0, apc.netId));
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == -1 && hud.spawnPickLost);
+}
+
 // A joined client's round has no players: the ghosts' soldiers and kits
 // are objects with no body of their own. Neither is a static: T1's own
 // soldier at its spawn point stood inside its kit's weapons (57 contacts,

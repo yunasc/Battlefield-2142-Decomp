@@ -63,6 +63,7 @@ void RemoteWorld::clear()
 	m_inData = m_inString = false;
 	m_teamState = {};
 	m_spawnGroups.clear();
+	m_spawnGroupArrival.clear();
 	m_spawnGroupCreatedAfterTick.clear();
 	m_spawnGroupLatestStateTick.clear();
 	m_spawnGroupRetiredAtTick.clear();
@@ -605,11 +606,15 @@ bool RemoteWorld::apply(const GameEvent& event)
 			info.position.x = m_terrainOriginX + static_cast<float>(info.mapX & 0xff) / 255.0f * m_terrainSizeX;
 			info.position.y = 0;
 			info.position.z = m_terrainOriginZ + static_cast<float>(info.mapZ & 0xff) / 255.0f * m_terrainSizeZ;
+			if (!m_spawnGroups.count(info.id)) {
+				m_spawnGroupArrival[info.id] = ++m_spawnGroupArrivals;
+			}
 			m_spawnGroups[info.id] = info;
 		} else {
 			const auto found = m_spawnGroups.find(info.id);
 			if (found != m_spawnGroups.end() && found->second.netId == info.netId) {
 				m_spawnGroups.erase(found);
+				m_spawnGroupArrival.erase(info.id);
 				m_spawnGroupRetiredAtTick[info.netId] = m_tick;
 				m_spawnGroupCreatedAfterTick.erase(info.netId);
 			}

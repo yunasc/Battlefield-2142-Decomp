@@ -9800,6 +9800,11 @@ int runGame(Options& options, Session& session)
 				std::printf("%s was %s\n", name.c_str(), kick.banned ? "banned" : "kicked");
 				chat.addInfo(name + (kick.banned ? " was banned" : " was kicked"));
 			}
+			// A spawn pick whose group the server took away (or whose id it gave
+			// another group) is no pick.
+			if (g_remoteHud) {
+				g_remoteHud->forgetGoneSpawnChoice();
+			}
 			if (client.state() != net::GameClient::State::Connected) {
 				std::printf("the server ended the connection (reason %u: %s)\n", client.disconnectReason(),
 					net::disconnectReason(client.disconnectReason()));
@@ -12667,8 +12672,7 @@ int runGame(Options& options, Session& session)
 						return knownPlayer && candidate.id == point && candidate.team == me.team;
 					});
 					if (group != groups.end()) {
-						g_remoteHud->chosenSpawnMarker = group->id;
-						g_remoteHud->chosenSpawn = group->id;
+						g_remoteHud->chooseSpawn(group->id);
 					}
 				} else {
 					hudManager.click(x, y);
@@ -13085,10 +13089,15 @@ int runGame(Options& options, Session& session)
 				const auto action = dice::main::deploymentDoneAction(done, playerPresent, alive, g_initialDeploymentPending, me.respawnIn);
 				if ((done && alive) || action != dice::main::DeploymentDoneAction::None) {
 					bool joinedPickCanSubmit = true;
-					if ((!alive || manDown) && session.client && g_remoteHud && g_remoteHud->chosenSpawnMarker >= 0) {
-						// F3 stores the compact id directly from the clicked received group.
+					if (g_remoteHud) {
+						g_remoteHud->forgetGoneSpawnChoice(); // a group gone since the pick
+					}
+					if ((!alive || manDown) && session.client && g_remoteHud
+						&& (g_remoteHud->chosenSpawnMarker >= 0 || g_remoteHud->spawnPickLost)) {
+						// F3 stores the compact id directly from the clicked received group
+						// (-1 once that group went: the screen stays open, no -1 sent).
 						const int group = g_remoteHud->chosenSpawnMarker;
-						const net::SpawnGroupInfo* received = session.client->world().spawnGroup(group);
+						const net::SpawnGroupInfo* received = group >= 0 ? session.client->world().spawnGroup(group) : nullptr;
 						joinedPickCanSubmit = dice::main::joinedSpawnPickCanSubmit(true, group,
 							received && received->team == me.team);
 						if (joinedPickCanSubmit) {
