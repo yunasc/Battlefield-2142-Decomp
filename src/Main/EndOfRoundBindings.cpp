@@ -6,6 +6,7 @@
 #include "UI/Player/Natives.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -183,7 +184,15 @@ LevelDescription parseLevelDescription(const std::string& text, const std::strin
 		for (auto t = std::sregex_iterator(body.begin(), body.end(), mapType); t != std::sregex_iterator(); ++t) {
 			const std::string attributes = (*t)[1];
 			std::smatch a;
-			const int players_ = std::regex_search(attributes, a, players) ? std::stoi(a[1]) : 0;
+			// A mod's .desc can hold any number: one past int is unknown (0),
+			// not an exception out of the map list.
+			int players_ = 0;
+			if (std::regex_search(attributes, a, players)) {
+				const std::string digits = a[1];
+				if (std::from_chars(digits.data(), digits.data() + digits.size(), players_).ec != std::errc()) {
+					players_ = 0;
+				}
+			}
 			out.modeSizes.back().push_back(players_);
 			if ((*it)[1] != gameMode) {
 				continue;

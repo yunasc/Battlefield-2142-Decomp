@@ -179,6 +179,15 @@ TEST(EndOfRoundBindings_LevelDescription)
 	CHECK(cq.sizes.size() == 2 && cq.sizes[0] == 16 && cq.sizes[1] == 32);
 	const menu::LevelDescription ti = menu::parseLevelDescription(desc, "gpm_ti", 48);
 	CHECK(ti.gameModeKey == "GAMEMODE_DESCRIPTION_titan");
+	// A players count past int (a bad mod .desc) is unknown, not a throw.
+	const std::string huge = "<map><modes><mode type=\"gpm_cq\">"
+		"<maptype players=\"99999999999999999999\" locid=\"GAMEMODE_DESCRIPTION_huge\">x</maptype>"
+		"<maptype players=\"64\" locid=\"GAMEMODE_DESCRIPTION_64\">x</maptype>"
+		"</mode></modes></map>";
+	const menu::LevelDescription bad = menu::parseLevelDescription(huge, "gpm_cq", 64);
+	CHECK(bad.sizes.size() == 2 && bad.sizes[0] == 0 && bad.sizes[1] == 64);
+	CHECK(bad.modeSizes.size() == 1 && bad.modeSizes[0].size() == 2 && bad.modeSizes[0][0] == 0);
+	CHECK(bad.gameModeKey == "GAMEMODE_DESCRIPTION_64");
 	CHECK(menu::rankExperience(0) == 0 && menu::rankExperience(1) == 40 && menu::rankExperience(3) == 120);
 }
 
