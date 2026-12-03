@@ -287,6 +287,7 @@ void KitMenu::build(int team)
 		const std::string& unlockItem = t->children().front().name;
 		const int branch = game::unlockBranch(setting(child.name, "unlockBranch"));
 		Item* slot = nullptr;
+		int row = 0;
 		if (mainWeapon(unlockItem)) {
 			// A primary weapon unlock (the HAR/LAR rifle...): the main weapon
 			// area's next slot, which the HUD lays out after the kit's own
@@ -309,6 +310,7 @@ void KitMenu::build(int team)
 				}
 			}
 			if (index < 0 || index >= kItems) continue;
+			row = branch + 1;
 			slot = &m_grid[static_cast<size_t>(branch + 1)][static_cast<size_t>(index)];
 		}
 		Item& item = *slot;
@@ -316,7 +318,12 @@ void KitMenu::build(int team)
 		item.container = child.name;
 		item.available = owns(child.name);
 		item.fieldUnlocked = std::find(m_fieldItems.begin(), m_fieldItems.end(), child.name) != m_fieldItems.end();
-		item.passive = hasAbilityComponent(*t) && std::atoi(setting(unlockItem, "itemIndex").c_str()) <= 0;
+		// The two kit branches' unlocks whose container carries an Ability
+		// (0x00798dd0: rows 1 and 2 only, the container's component 0xc4b3,
+		// whatever the item's itemIndex) are passive: Show 0, so PlayerInfo
+		// draws their icon instead of the ITEMS grid, and the drag is refused
+		// (0x007986f0). The player and squad leader rows keep Show 1.
+		item.passive = (row == 1 || row == 2) && hasAbilityComponent(*t);
 	}
 	for (const Pick& p : m_slots[static_cast<size_t>(m_kit)]) {
 		Item* in = p.row >= 0 ? &m_grid[static_cast<size_t>(p.row)][static_cast<size_t>(p.index)] : nullptr;
