@@ -19,6 +19,7 @@ GameClient::GameClient()
 bool GameClient::connect(const std::string& host, uint16_t port, const GameClientOptions& options)
 {
 	m_options = options;
+	m_playbackEnded = false;
 	m_world.clear();
 	m_events.clear();
 	m_nameSent = false;
@@ -155,6 +156,7 @@ void GameClient::playCapture(std::vector<CaptureRecord> records, bool paced, con
 	m_replayHeldSince.reset();
 	m_levelsAnswered = 0;
 	m_levelsLoaded = 0;
+	m_playbackEnded = false;
 	m_replayRecords = std::move(records);
 	m_replayNext = 0;
 	m_replayPaced = paced;
@@ -184,6 +186,7 @@ void GameClient::setDiagnostics(NetDiagnostics* diagnostics)
 
 void GameClient::playDemo(std::function<int(std::vector<uint8_t>& payload)> next)
 {
+	m_playbackEnded = false;
 	m_demo = std::move(next);
 	m_state = m_demo ? State::Connected : State::Idle;
 }
@@ -197,6 +200,7 @@ bool GameClient::update()
 		for (int got; (got = m_demo(payload)) != 0;) {
 			if (got < 0) {
 				m_state = State::Disconnected;
+				m_playbackEnded = true;
 				m_demo = {};
 				return false;
 			}
@@ -245,6 +249,7 @@ bool GameClient::update()
 		if (m_replayNext >= m_replayRecords.size() && !holdCaptureEnd
 			&& (!m_replayPaced || m_replayRecords.empty() || elapsed >= m_replayRecords.back().milliseconds - first)) {
 			m_replay = false;
+			m_playbackEnded = true;
 			// A recording that ends with the server's refusal ends refused.
 			m_state = m_state == State::Connecting && m_connection.result().outcome == ConnectResult::Outcome::Refused
 				? State::Refused

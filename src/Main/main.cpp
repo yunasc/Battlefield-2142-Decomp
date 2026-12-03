@@ -9814,7 +9814,11 @@ int runGame(Options& options, Session& session)
 				session.disconnect = true;
 				// The menu's "joining server" box (up since the join) gives way to
 				// the reason, as a refused join's does (MenuBindings::pollJoin).
-				if (session.menuBindings) {
+				// The original (0x004b52e0) raises one for any disconnect the
+				// server sends (0x0068ee60 posts its reason, then event 0xd:
+				// activate reason 3 unless the reason set one), but none when a
+				// demo runs out (no connection: event 8); a replay's end is that.
+				if (session.menuBindings && !session.endedClient->playbackEnded()) {
 					const uint32_t reason = session.endedClient->disconnectReason();
 					session.menuBindings->raiseMessage(3, reason == 0x16 ? "banned" : "connection", static_cast<int>(reason));
 				}
