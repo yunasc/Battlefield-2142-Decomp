@@ -499,7 +499,11 @@ private:
 	// The spawn groups (CreateSpawnGroup / RemoveSpawnGroup) and the
 	// requests (IssueSquadOrder / SetAcceptOrder) sent, to send the changes.
 	std::map<int, net::SpawnGroupInfo> m_spawnGroups;
-	std::vector<net::SpawnGroupInfo> spawnGroupsNow() const;
+	// The round's groups of team 1 and 2 (teamGroups[team - 1]) and its
+	// players, read once a tick by trackSpawnGroups.
+	using TeamSpawnGroups = std::array<std::vector<game::GameWorld::SpawnGroupInfo>, 2>;
+	std::vector<net::SpawnGroupInfo> spawnGroupsNow(const TeamSpawnGroups& teamGroups,
+		const std::vector<game::GameWorld::PlayerInfo>& players) const;
 	void trackSpawnGroups();
 	// The spawn groups the spawn manager makes as the round goes (ids from
 	// 0xc0, the first free: 0x006347c0): a squad's (the squad's +0x15c,

@@ -3471,24 +3471,24 @@ int HostedGame::mapByte(float coordinate, int axis) const
 	return std::clamp(static_cast<int>((coordinate - m_terrainOrigin[axis]) / m_terrainExtent[axis] * 255), 0, 255);
 }
 
-std::vector<net::SpawnGroupInfo> HostedGame::spawnGroupsNow() const
+std::vector<net::SpawnGroupInfo> HostedGame::spawnGroupsNow(const TeamSpawnGroups& teamGroups,
+	const std::vector<game::GameWorld::PlayerInfo>& players) const
 {
 	// Control-point groups use the compact ids allocated by GameWorld in
 	// SpawnPoint registration order (0x00634e00). Their CreateSpawnGroup
 	// field is the group's own networkable ID.
 	std::vector<net::SpawnGroupInfo> out;
-	const auto players = m_round->playerList();
-	std::map<int, std::pair<int, game::GameWorld::SpawnGroupInfo>> cpGroups;
+	std::map<int, std::pair<int, const game::GameWorld::SpawnGroupInfo*>> cpGroups;
 	for (int team = 1; team <= 2; ++team) {
-		for (const game::GameWorld::SpawnGroupInfo& group : m_round->spawnGroups(team)) {
+		for (const game::GameWorld::SpawnGroupInfo& group : teamGroups[team - 1]) {
 			if (group.id > 0 && group.id <= 0x3f) {
-				cpGroups.emplace(group.id, std::make_pair(team, group));
+				cpGroups.emplace(group.id, std::make_pair(team, &group));
 			}
 		}
 	}
 	for (const auto& [id, teamAndGroup] : cpGroups) {
 		const int team = teamAndGroup.first;
-		const game::GameWorld::SpawnGroupInfo& group = teamAndGroup.second;
+		const game::GameWorld::SpawnGroupInfo& group = *teamAndGroup.second;
 		net::SpawnGroupInfo info;
 		info.id = id;
 		info.team = team;
@@ -3519,8 +3519,13 @@ int HostedGame::freeSpawnGroupId(const std::set<int>& taken) const
 
 void HostedGame::trackSpawnGroups()
 {
+	const auto players = m_round->playerList();
+	TeamSpawnGroups teamGroups;
+	for (int team = 1; team <= 2; ++team) {
+		teamGroups[team - 1] = m_round->spawnGroups(team);
+	}
 	std::map<int, net::SpawnGroupInfo> now;
-	for (const net::SpawnGroupInfo& info : spawnGroupsNow()) {
+	for (const net::SpawnGroupInfo& info : spawnGroupsNow(teamGroups, players)) {
 		now.emplace(info.id, info);
 	}
 	// The groups made as the round goes, kept while their squad has a
@@ -3535,7 +3540,6 @@ void HostedGame::trackSpawnGroups()
 		bool active = false;
 	};
 	std::map<std::pair<int, int>, SquadCarrier> squads;
-	const auto players = m_round->playerList();
 	for (const game::GameWorld::PlayerInfo& p : players) {
 		if (p.squad == 0 || !p.squadLeader) {
 			continue;
@@ -3564,7 +3568,7 @@ void HostedGame::trackSpawnGroups()
 	};
 	std::map<uint32_t, MobileGroup> vehicles, titans;
 	for (int team = 1; team <= 2; ++team) {
-		for (const game::GameWorld::SpawnGroupInfo& group : m_round->spawnGroups(team)) {
+		for (const game::GameWorld::SpawnGroupInfo& group : teamGroups[team - 1]) {
 			if (!group.mobileObject) continue;
 			MobileGroup entry {team, group};
 			if (m_round->isTitan(group.mobileObject)) titans[group.mobileObject] = entry;
