@@ -1379,6 +1379,7 @@ public:
 		uint32_t templateGroup = 0;
 		uint32_t mobileObject = 0;
 		bool available = false;
+		bool aiOnly = false; // every point is onlyForAI: the group's +0x8e, CreateSpawnGroup's point flag
 		physics::Vec3 position;
 		std::vector<uint32_t> points;
 		std::vector<const world::ObjectTemplate*> mobilePoints;
@@ -4672,6 +4673,7 @@ private:
 	void retireMissingMobileSpawnGroups();
 	void updateSpawnGroups();
 	bool spawnGroupAvailable(const SpawnGroupInfo& group, int team, const Player* player) const;
+	bool spawnGroupAiOnly(const SpawnGroupInfo& group) const;
 	bool carriesHealing(const Player& player) const; // TCLocalTeamMedic's receivers (Radio.cpp)
 	Player* soldierPlayer(uint32_t object) const;
 	world::Object* spawnSoldier(Player& player);

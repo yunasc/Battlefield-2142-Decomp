@@ -69,6 +69,27 @@ float settingFloat(const world::ObjectTemplate& t, const char* key, float fallba
 	return it == t.settings().end() ? fallback : static_cast<float>(std::atof(it->second.c_str()));
 }
 
+// A control-point, vehicle or Titan group's state for the joined players,
+// who are all human. Retail's CreateSpawnGroup point flag is the group's
+// +0x8e (0x00632e50): set when its points are all onlyForAI (0x00634f10), and
+// a human's per-point test (0x005b24f0) refuses such points (template +0x92).
+// The rewrite also clears active for a group no human teammate can use now
+// (the stock client's slot 0x28 reads +0x8e == 1 as inactive); bots don't
+// count, since they never pick from the map.
+bool humanGroupActive(const game::GameWorld& round, int team, const game::GameWorld::SpawnGroupInfo& group,
+	const std::vector<game::GameWorld::PlayerInfo>& players)
+{
+	if (group.aiOnly) return false;
+	bool hasHuman = false;
+	for (const game::GameWorld::PlayerInfo& player : players) {
+		if (player.team == team && !player.spectator && !player.ai) {
+			hasHuman = true;
+			if (round.spawnGroupAvailable(group.id, player.id)) return true;
+		}
+	}
+	return !hasHuman && group.available;
+}
+
 } // namespace
 
 net::Quat quaternionFromYawPitchRoll(float yaw, float pitch, float roll)
@@ -3473,18 +3494,10 @@ std::vector<net::SpawnGroupInfo> HostedGame::spawnGroupsNow() const
 		info.team = team;
 		info.netId = net::spawnGroupNetId(id);
 		info.hasPoints = true;
-		bool hasTeamPlayer = false;
-		bool active = false;
-		for (const game::GameWorld::PlayerInfo& player : players) {
-			if (player.team == team && !player.spectator) {
-				hasTeamPlayer = true;
-				active = active || m_round->spawnGroupAvailable(id, player.id);
-			}
-		}
-		info.active = hasTeamPlayer ? active : group.available;
+		info.active = humanGroupActive(*m_round, team, group, players);
 		// Native mapping: the stock group slot 0x28 treats +0x8e == 1 as
-		// inactive for human selection (T6). Use that bit to expose the
-		// native availability result; this is not proven retail provenance.
+		// inactive for human selection (T6). Retail sets it for an AI-only
+		// group; it also carries the humans' availability now.
 		info.pointFlag = !info.active;
 		info.position = {group.position.x, group.position.y, group.position.z};
 		info.mapX = mapByte(group.position.x, 0);
@@ -3559,15 +3572,7 @@ void HostedGame::trackSpawnGroups()
 		}
 	}
 	const auto nativeGroupActive = [&](int team, const game::GameWorld::SpawnGroupInfo& group) {
-		bool hasTeamPlayer = false;
-		bool active = false;
-		for (const game::GameWorld::PlayerInfo& player : players) {
-			if (player.team == team && !player.spectator) {
-				hasTeamPlayer = true;
-				active = active || m_round->spawnGroupAvailable(group.id, player.id);
-			}
-		}
-		return hasTeamPlayer ? active : group.available;
+		return humanGroupActive(*m_round, team, group, players);
 	};
 	for (auto it = m_squadSpawnGroups.begin(); it != m_squadSpawnGroups.end();) {
 		if (!squads.count(it->first)) {

@@ -892,7 +892,9 @@ struct HostRange {
 	std::unique_ptr<dice::hfe::game::GameWorld> round;
 	dice::hfe::game::GameLogic logic;
 
-	HostRange()
+	// aiOnlyGroup: CP 2 also gets a second group (setGroup 1) of one
+	// onlyForAI point.
+	explicit HostRange(bool aiOnlyGroup = false)
 	{
 		templates.registerType(1, "ControlPoint");
 		templates.registerType(2, "SpawnPoint");
@@ -915,6 +917,12 @@ struct HostRange {
 		dice::hfe::world::ObjectTemplate* spawn = templates.create("SpawnPoint", "sp");
 		objects.create(spawn, {0, 0, 20}, {90, 0, 0})->setControlPointId(1);
 		objects.create(spawn, {0, 0, 0}, {0, 0, 0})->setControlPointId(2);
+		if (aiOnlyGroup) {
+			dice::hfe::world::ObjectTemplate* aiSpawn = templates.create("SpawnPoint", "sp_ai");
+			aiSpawn->settings()["setGroup"] = "1";
+			aiSpawn->settings()["setOnlyForAI"] = "1";
+			objects.create(aiSpawn, {0, 0, -40}, {0, 0, 0})->setControlPointId(2);
+		}
 		round = std::make_unique<dice::hfe::game::GameWorld>(templates, objects);
 		dice::hfe::physics::Ground ground;
 		ground.height = [](float x, float) { return 0.02f * x; }; // a gentle slope
@@ -1886,6 +1894,56 @@ TEST(NetHost_TitanMobileSpawnGroupsAndInteriorSelection)
 			}
 		}
 	}
+	client.disconnect();
+	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
+}
+
+// A group whose points are all onlyForAI goes to joined players with the
+// point flag set (retail's group +0x8e, 0x00634f10 / 0x00632e50), so it is
+// inactive for them although a bot on their team can spawn there.
+TEST(NetHost_AiOnlySpawnGroupIsInactiveForJoinedPlayers)
+{
+	HostRange range(true);
+	dice::hfe::game::GameWorld& round = *range.round;
+	round.autoRespawn = false;
+	round.setSpawnTime(0);
+	const int bot = round.addPlayer("AI-only spawner", 2, true);
+	int aiGroup = -1, humanGroup = -1;
+	for (const auto& group : round.spawnGroups(2)) {
+		if (group.controlPoint != 2) continue;
+		(group.aiOnly ? aiGroup : humanGroup) = group.id;
+	}
+	CHECK(aiGroup > 0 && humanGroup > 0);
+	CHECK(round.spawnGroupAvailable(aiGroup, bot)); // the bot can use it
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "AI-only group joiner";
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	const auto step = [&] {
+		client.update();
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int me = client.world().localPlayer();
+	dice::hfe::game::GameWorld::PlayerInfo info;
+	client.selectTeam(2);
+	CHECK(pumpUntil(step, [&] { return round.playerInfo(me, info) && info.team == 2; }));
+	CHECK(!round.spawnGroupAvailable(aiGroup, me));
+	for (int i = 0; i < 10; ++i) step();
+	const auto* ai = client.world().spawnGroup(aiGroup);
+	const auto* human = client.world().spawnGroup(humanGroup);
+	CHECK(ai != nullptr && human != nullptr);
+	if (!ai || !human) return;
+	CHECK(ai->pointFlag && !ai->active);
+	CHECK(!human->pointFlag && human->active);
 	client.disconnect();
 	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
 }
