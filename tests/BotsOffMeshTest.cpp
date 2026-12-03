@@ -149,8 +149,35 @@ TEST(Bots_OffMeshCerbere32PacLeaveSpawn)
 			offStart += info.team == 1 && !round.onMesh(info.position);
 		}
 		CHECK(offStart == 16); // every PAC spawn off the mesh
+		// Every second: a PAC soldier's seconds on foot off the mesh within 6 m of a standing vehicle (a
+		// wreck, one shut down or one below 30 %, which the bots turn away from).
+		std::map<int, int> byStanding;
+		const auto countByStanding = [&] {
+			std::vector<physics::Vec3> standing;
+			for (const auto& v : world.vehicleList()) {
+				const world::Object* o = world.objects().find(v.object);
+				const world::ObjectTemplate* t = o ? o->objectTemplate() : nullptr;
+				float max = 0;
+				if (t) {
+					if (const auto most = t->settings().find("armor.maxHitPoints"); most != t->settings().end()) max = std::strtof(most->second.c_str(), nullptr);
+				}
+				const float left = world.hitPoints(v.object);
+				if (!v.working || (left >= 0 && max > 0 && left < 0.3f * max)) standing.push_back(v.position);
+			}
+			for (const int id : round.players) {
+				game::GameWorld::PlayerInfo info;
+				if (!world.playerInfo(id, info) || !info.alive || info.team != 1 || info.vehicle || round.onMesh(info.position)) continue;
+				for (const auto& at : standing) {
+					if (std::hypot(info.position.x - at.x, info.position.z - at.z) < 6) {
+						++byStanding[id];
+						break;
+					}
+				}
+			}
+		};
 		// Every second: whether a PAC soldier on foot stands inside a capturable point PAC doesn't hold.
 		const float ran = round.level.runUntil(120, [&] {
+			countByStanding();
 			for (const auto& p : world.controlPointList()) {
 				if (!p.capturable || p.team == 1) continue;
 				for (const int id : round.players) {
@@ -186,8 +213,14 @@ TEST(Bots_OffMeshCerbere32PacLeaveSpawn)
 			CHECK(stats.searches == 0);
 			continue;
 		}
+		int nearStanding = 0;
+		for (const auto& [id, seconds] : byStanding) nearStanding = std::max(nearStanding, seconds);
+		std::fprintf(stderr, "  at most %d s off the mesh by a standing vehicle\n", nearStanding);
 		CHECK(moved >= 12);
 		CHECK(onMesh >= 8);
+		// The ground way goes round a standing vehicle's reach: with 32 the FAV a PAC bot leaves at 29 % at
+		// the docks' ramp (33/-173, the mesh's edge) held four bots going to and fro by it for the last 30 s.
+		CHECK(nearStanding <= 5); // 16 s before
 		if (teams == 1) {
 			CHECK(reached >= 0);
 		}

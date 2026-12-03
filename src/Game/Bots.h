@@ -1693,6 +1693,9 @@ private:
 	float defuseUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float weight);
 	float runOverUrgency(Bot& bot, const GameWorld::PlayerInfo& self);
 	float avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float weight);
+	// How near a soldier on foot avoids a standing vehicle (avoidUrgency: a wreck, one shut down, or
+	// one below 30 %); 0 for one that moves.
+	float avoidReach(const GameWorld::VehicleInfo& v) const;
 	// The squad coordination factor (AIDLL 0x10089aa0): whether this bot should
 	// take the task (Medic 1, Repair 2, Ammo 4) on a target.
 	float coordination(const GameWorld::PlayerInfo& self, int type, int64_t target, int targetPlayer,
@@ -1794,10 +1797,14 @@ private:
 		physics::Vec3& point);
 	// The grid's way (4 m cells, A*): steps no obstacle crosses at a soldier's knee and chest, not up a
 	// slope over 40 degrees or into water; to within 5 m of `to`, or (`toMesh`) to the first cell on
-	// the infantry mesh. Empty for none within its search. A search checks at most kGroundNewSteps steps
+	// the infantry mesh. A cell within avoidReach of a standing vehicle (one `to` isn't within) costs
+	// kGroundAvoidCost more: avoidUrgency would turn the bot away there, and back on the way it would
+	// walk in again (Cerbere_Landing 32: four PAC bots went to and fro by a FAV left at 29 % on the
+	// mesh's edge for the last 30 s). Empty for none within its search. A search checks at most kGroundNewSteps steps
 	// not checked before (m_groundEdges); past that it stops, empty, with `unfinished` set: the next
 	// search goes on over the steps known by then.
 	static constexpr int kGroundNewSteps = 40;
+	static constexpr float kGroundAvoidCost = 50;
 	std::vector<physics::Vec3> groundWay(const physics::Vec3& from, const physics::Vec3& to, bool toMesh, uint32_t ignore,
 		bool* unfinished = nullptr, bool offset = false) const;
 	// groundWay's ways kept by their start and end cells (4 m) for the bots that set off from the same
@@ -1814,6 +1821,9 @@ private:
 		}
 	};
 	std::map<GroundKey, std::vector<physics::Vec3>> m_groundWays;
+	// The standing vehicles (avoidReach) as of the kept ways, by object and 4 m cell: one stopped,
+	// wrecked or moved since drops them, as they may lead through its reach.
+	std::vector<std::array<int64_t, 3>> m_groundStanding;
 	// groundWay's step checks by the step's cell (the world's 4 m grid) and direction, kept a minute.
 	mutable std::unordered_map<uint64_t, bool> m_groundEdges;
 	mutable float m_groundEdgesAt = 0;

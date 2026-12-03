@@ -6739,6 +6739,15 @@ float BotManager::runOverUrgency(Bot& bot, const GameWorld::PlayerInfo& self)
 //     0x006660e0: ticks x 1/30 s): the first 5 s of the level. Here the
 //     bot manager's clock, from its start.
 constexpr float kAvoidSizeFactor = 0;
+float BotManager::avoidReach(const GameWorld::VehicleInfo& v) const
+{
+	if (healthOf(v.object) >= 0.3f && v.working) {
+		return 0;
+	}
+	const float radius = vehicleBox(v).radius;
+	return std::max(radius, std::min(10.0f, radius + 4));
+}
+
 float BotManager::avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float weight)
 {
 	if (self.vehicle) {
@@ -6764,10 +6773,8 @@ float BotManager::avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, floa
 		physics::Vec3 vrel = v.velocity - myVelocity;
 		vrel.y = 0;
 		const float distance = std::sqrt(horizontal2(rel));
-		const bool moving = healthOf(v.object) >= 0.3f && v.working;
 		const float kVehicleRadius = vehicleBox(v).radius;
-		if (!moving) {
-			const float reach = std::max(kVehicleRadius, std::min(10.0f, kVehicleRadius + 4));
+		if (const float reach = avoidReach(v); reach > 0) {
 			if (distance < reach) {
 				sum += 100;
 				if (100 > best) {
