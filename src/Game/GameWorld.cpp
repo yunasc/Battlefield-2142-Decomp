@@ -7897,6 +7897,9 @@ bool GameWorld::spawnGroupAvailable(const SpawnGroupInfo& group, int team, const
 	if (!root || root->destroyed() || root->team() != team || !teamHoldsControlPoint(team) || !spawnParentArmourHolds(*root)) {
 		return false;
 	}
+	// Retail's point test (0x005b24f0) asks no game mode: anyone may deploy
+	// on a Titan in any mode that has one. Bots keep to gpm_ti, the only mode
+	// the rewrite's Titan AI plays.
 	if (titan && ((m_gameMode != "gpm_ti" && player && player->ai) || titan->wrecked || titan->spawnPoints.empty()
 			|| !holdsCp(titan->controlPoint))) {
 		return false;

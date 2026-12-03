@@ -861,7 +861,13 @@ TEST(Titan_SuezDeploymentSelectsInteriorOnly)
 	level.world->setGameMode("gpm_cq");
 	const int conquest = level.world->addPlayer("Conquest Titan deploy", ownTeam, true);
 	level.world->setSpawnTitan(conquest, ownTitan);
-	CHECK(!level.world->spawnSoldier(conquest)); // Conquest does not gain Titan deployment
+	CHECK(!level.world->spawnSoldier(conquest)); // bots deploy on a Titan in gpm_ti alone (the rewrite's AI)
+	// Retail's spawn test (0x005b24f0) asks no game mode: a human deploys on
+	// a Titan wherever a layer has one (Codename_Excalibur's and Titan_Arena's
+	// conquest layers do).
+	const int conquestHuman = level.world->addPlayer("Conquest Titan human", ownTeam, false);
+	level.world->setSpawnTitan(conquestHuman, ownTitan);
+	CHECK(level.world->spawnSoldier(conquestHuman));
 }
 
 TEST(GameWorld_SpawnGroupsSuez902SplitAverageSelectionAndRoundReset)
