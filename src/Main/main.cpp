@@ -8394,6 +8394,10 @@ int runGame(Options& options, Session& session)
 				return;
 			}
 			net::GameClient& client = *session.client;
+			{ // our player, for the blasts' shake and tinnitus here (0x004cc4c0)
+				game::GameWorld::PlayerInfo me;
+				round.setJoinedLocal(g_remoteHud && g_remoteHud->playerInfo(g_remoteHud->localPlayer(), me) ? &me : nullptr);
+			}
 			if (!joinedLevelLoaded) {
 				joinedLevelLoaded = true;
 				client.levelLoaded();

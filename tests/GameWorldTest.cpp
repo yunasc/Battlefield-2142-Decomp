@@ -5241,6 +5241,47 @@ TEST(GameWorld_SoldierEmpAndTinnitus)
 	CHECK(!range.world->takeTinnitusSound());
 }
 
+// A joined client (no Player of its own in the round) runs the blast shake
+// for the visual rounds' detonations, as its game logic's slot 0xe8
+// (0x004cc4c0 -> 0x005a6e70) does: the shake, the tinnitus and its sound
+// for our player as the server's records give it.
+TEST(GameWorld_JoinedClientBlastShakesAndRings)
+{
+	Range range;
+	world::ObjectTemplate* blast = range.templates.create("GenericProjectile", "blast");
+	blast->components().push_back("DefaultDetonationComp");
+	blast->settings()["detonation.explosionDamage"] = "150";
+	blast->settings()["detonation.explosionForce"] = "20";
+	blast->settings()["detonation.explosionMaterial"] = "69";
+	const physics::Vec3 at {0, 0, 40};
+	const auto goOff = [&](uint32_t ghost, const physics::Vec3& where) {
+		range.world->launchRemoteProjectile(ghost, "blast", where, {});
+		range.world->endRemoteProjectile(ghost);
+	};
+	goOff(901, at + physics::Vec3 {0, 0, 5}); // no player of ours known: nothing
+	CHECK(range.world->takeCameraShake() == 0 && range.world->takeTinnitus() == 0 && !range.world->takeTinnitusSound());
+	game::GameWorld::PlayerInfo me;
+	me.alive = true;
+	me.soldier = 77;
+	me.position = at;
+	range.world->setJoinedLocal(&me);
+	goOff(902, at + physics::Vec3 {0, 0, 5}); // on foot, 5 m of the default 10
+	CHECK(std::fabs(range.world->takeCameraShake() - 4 * (1 - 5 / 30.0f)) < 1e-3f);
+	CHECK(range.world->takeTinnitus() == 7 && range.world->takeTinnitusSound());
+	goOff(903, at + physics::Vec3 {0, 0, 7}); // past 0.6 x 10: shaken, no ringing
+	CHECK(range.world->takeCameraShake() > 0 && range.world->takeTinnitus() == 0 && !range.world->takeTinnitusSound());
+	me.vehicle = 55; // seated: x 0.2 and no ringing
+	range.world->setJoinedLocal(&me);
+	goOff(904, at + physics::Vec3 {0, 0, 5});
+	CHECK(std::fabs(range.world->takeCameraShake() - 0.2f * 4 * (1 - 5 / 30.0f)) < 1e-3f);
+	CHECK(range.world->takeTinnitus() == 0 && !range.world->takeTinnitusSound());
+	me.vehicle = 0;
+	me.alive = false;
+	range.world->setJoinedLocal(&me);
+	goOff(905, at + physics::Vec3 {0, 0, 5});
+	CHECK(range.world->takeCameraShake() == 0 && range.world->takeTinnitus() == 0);
+}
+
 TEST(GameWorld_InfantryEmpDoesNotRequireInputFilterFlag)
 {
 	for (const char* flag : {"absent", "0"}) {

@@ -5553,11 +5553,14 @@ level (envelope × 0.82) at +0x180, and each sample's update reads it
 its gain is 1 − 0.9 × that (`0x10013fd2`), with EAX it is the occlusion
 muffle (`0x10013280`). `GameWorld::takeTinnitusSound` → `stepSounds` →
 `SoundManager::startTinnitus` (each template's factor starts at 1, BF2142Audio
-`0x1001838e`; the ringing voice's is 0, `0x100047c0`). A joined client gets
-neither the shake nor the ringing from remote blasts yet: retail's client
-game logic slot `0xe8` (`0x004cc4c0`) runs the blast shake, but the port's
-`endRemoteProjectile` only plays the effects, and whether a retail client
-runs the detonation `0x005e9300` for remote rounds isn't traced. Two other retail senders of event 0xd are
+`0x1001838e`; the ringing voice's is 0, `0x100047c0`). A joined client
+runs it too: the detonation `0x005e9300` hands every round to the game
+logic's slot `0xe8` (`0x005e950d`, `DAT_00a1c170`), the client's
+(`0x004cc4c0`, vtable `0x0092a530`) straight to the blast shake; the port's
+visual rounds do it in `GameWorld::explodeEffects`, for the client's player
+as the server's records give it (`setJoinedLocal`). A client has no vehicle
+bodies, so a blast in its vehicle's box isn't its own there, and a remote
+round counts as instigated (its shooter isn't sent). Two other retail senders of event 0xd are
 not ported: the active camouflage (`0x005d8ec0`, also a start through slot
 `0x7c`) and the soldier's interface `+0x18c` slot 31 (`0x00585ee0`: slot
 `0x80`, `0x007f9770`, stops the ringing at once, state 2; its trigger isn't
