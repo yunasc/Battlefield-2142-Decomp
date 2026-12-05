@@ -3023,6 +3023,7 @@ void GameWorld::cameraShake(const ShakeSource& source)
 	}
 	if (source.material != -1 && onFoot && distance < source.radius * 0.6f) {
 		m_tinnitus = 1 + 2 + 4; // event 0xd
+		m_tinnitusSound = true; // 0x005a718c: SoundManager slot 0x7c first
 	}
 }
 

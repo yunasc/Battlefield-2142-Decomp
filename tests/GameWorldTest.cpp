@@ -5227,13 +5227,18 @@ TEST(GameWorld_SoldierEmpAndTinnitus)
 	range.world->playerInfo(range.world->localPlayer(), info);
 	CHECK(info.empLevel == 2);
 	CHECK(range.world->takeTinnitus() == 0); // an EMP rings no ears
+	CHECK(!range.world->takeTinnitusSound());
 	CHECK(range.world->takeCameraShake() == 0); // nor shakes the view (0x005a7ab0)
 	// The default radius 10: 0.6 x 10 = 6 m.
 	CHECK(range.world->detonate("blast", origin + physics::Vec3 {0, 0, 7}));
 	CHECK(range.world->takeTinnitus() == 0);
+	CHECK(!range.world->takeTinnitusSound());
 	CHECK(range.world->detonate("blast", origin + physics::Vec3 {0, 0, 5}));
 	CHECK(range.world->takeTinnitus() == 7);
 	CHECK(range.world->takeTinnitus() == 0); // taken once
+	// The same blast starts the ringing sound (0x005a718c), taken apart.
+	CHECK(range.world->takeTinnitusSound());
+	CHECK(!range.world->takeTinnitusSound());
 }
 
 TEST(GameWorld_InfantryEmpDoesNotRequireInputFilterFlag)
@@ -5333,6 +5338,7 @@ TEST(GameWorld_ExplosionCameraShake)
 	CHECK(std::fabs(shake - 4 * (1 - 5 / 30.0f)) < 1e-3f);
 	CHECK(range.world->takeCameraShake() == 0); // taken once
 	CHECK(range.world->takeTinnitus() == 0);   // material -1
+	CHECK(!range.world->takeTinnitusSound());
 	s.instigated = false;
 	s.damage = 75; // half of 150
 	range.world->cameraShake(s);

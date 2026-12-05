@@ -7422,6 +7422,11 @@ int runGame(Options& options, Session& session)
 			if (options.dedicated) {
 				return;
 			}
+			// A blast's ringing ears (0x005a718c -> 0x007f9720 -> BF2142Audio
+			// 0x10004830); the tinnitus level also muffles the other sounds.
+			if (round.takeTinnitusSound()) {
+				sounds.startTinnitus();
+			}
 			const auto started = std::chrono::steady_clock::now();
 			GameAudio::Camera camera;
 			PlayerCamera::View eye;
