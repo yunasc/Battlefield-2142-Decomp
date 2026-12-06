@@ -195,6 +195,8 @@ public:
 	uint32_t tickCount() const { return m_tick; } // the ghost blocks' tick (the last sent)
 	// Log lines (joins, leaves, chat).
 	std::function<void(const std::string&)> onLog;
+	// Each joined player's move as the host steps it, decoded (for tests).
+	std::function<void(int player, int32_t moveIndex, const game::SoldierInput& input)> onMoveStepped;
 
 	// The connected clients' players (admin.listPlayers, the bans).
 	struct ClientPlayer {
@@ -409,6 +411,7 @@ private:
 		uint32_t ticksStarved = 0;               // for the log
 		size_t mostWaiting = 0;                  // the most moves waiting at once, for the log
 		uint32_t movesFolded = 0;                // moves folded into the next to drain a backlog, for the log
+		uint32_t movesReceived = 0, ticksPlaying = 0; // moves appended and ticks stepped, for the log (more moves: a slower host clock)
 		// The weapon in hand's zoom, stepped by the moves' alternate fire (stepZoom).
 		std::string zoomWeapon;
 		anim::ZoomSettings zoomSettings;

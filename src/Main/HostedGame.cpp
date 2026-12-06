@@ -174,6 +174,7 @@ HostedGame::HostedGame(game::GameWorld& round, game::GameLogic& logic, world::Ob
 			// the last to the player's move list (player slot 0xa8,
 			// 0x00583770), which has no limit.
 			it->second.moves.push_back(move);
+			++it->second.movesReceived;
 			it->second.mostWaiting = std::max(it->second.mostWaiting, it->second.moves.size());
 		}
 	};
@@ -187,7 +188,8 @@ HostedGame::~HostedGame()
 		if (onLog) {
 			onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(client.ticksStarved) + " ticks without one, at most "
 				+ std::to_string(client.mostWaiting) + " waiting, " + std::to_string(client.moves.size()) + " at the end, "
-				+ std::to_string(client.movesFolded) + " folded");
+				+ std::to_string(client.movesFolded) + " folded, " + std::to_string(client.movesReceived) + " received over "
+				+ std::to_string(client.ticksPlaying) + " ticks");
 		}
 	}
 	m_server.stop();
@@ -1120,7 +1122,8 @@ void HostedGame::left(int id)
 	if (onLog) {
 		onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(it->second.ticksStarved) + " ticks without one, at most "
 			+ std::to_string(it->second.mostWaiting) + " waiting, " + std::to_string(it->second.moves.size()) + " at the end, "
-			+ std::to_string(it->second.movesFolded) + " folded");
+			+ std::to_string(it->second.movesFolded) + " folded, " + std::to_string(it->second.movesReceived) + " received over "
+			+ std::to_string(it->second.ticksPlaying) + " ticks");
 	}
 	m_clients.erase(it);
 	// The game server's destroyPlayer (0x004acfb0): the round lets the
@@ -2202,6 +2205,7 @@ void HostedGame::applyMoves()
 		}
 		// The move the round stepped last tick is the record's from now on.
 		client.stepped = client.stepping;
+		++client.ticksPlaying;
 		// The server's player step (0x004ac660 from 0x004ad5c0, each tick
 		// for each player not an AI): the move list's first move is taken
 		// (0x004ac370 keeps it as the last, +0x10 / +0x14) and decoded into
@@ -2215,20 +2219,21 @@ void HostedGame::applyMoves()
 		client.moveState.seated = m_round->playerInfo(client.player, seat) && seat.vehicle != 0;
 		client.moveState.stance.prone = seat.pose == game::SoldierPose::Prone; // the pose the last tick gave
 		// Not the original's (one move a tick, the list unbounded): past
-		// kMovesKept waiting, the oldest is folded into the next (its look
-		// added, its keys held one tick more), so a backlog drains a move a
-		// tick. Otherwise every tick the host can't step (a frame over 10
-		// ticks drops the rest, TickTimer) delays the player's input for good.
-		if (client.moves.size() > kMovesKept) {
-			const net::PlayerMove oldest = client.moves.front();
-			client.moves.pop_front();
-			net::foldMove(oldest, client.moves.front());
+		// kMovesKept waiting, two moves with the same keys are folded into
+		// one (net::drainBacklog: no press or choice lost, a tick of movement
+		// is), so a backlog drains a move a tick. Otherwise every tick the
+		// host can't step (a frame over 10 ticks drops the rest, TickTimer)
+		// delays the player's input for good.
+		if (net::drainBacklog(client.moves, kMovesKept)) {
 			++client.movesFolded;
 		}
 		if (!client.moves.empty()) {
 			const net::PlayerMove move = client.moves.front();
 			client.moves.pop_front();
 			input = net::soldierInputFromMove(move, client.moveState);
+			if (onMoveStepped) {
+				onMoveStepped(client.player, move.index, input);
+			}
 			client.stepping = move.index;
 			client.lastMove = move;
 			client.dryTicks = 0;

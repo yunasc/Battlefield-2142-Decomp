@@ -32,7 +32,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -4401,4 +4403,184 @@ TEST(Host_SoldierPlaceIsItsOrigin)
 	net::NetworkableState shifted;
 	CHECK(net::decodeNetworkable(again, hints, lower, shifted));
 	CHECK(shifted.hasPosition && std::abs(shifted.position.y - 49) < 0.002f);
+}
+
+namespace {
+
+// What a run of decoded moves does, in order: each held key's press (+) and
+// release (-) (F fire, A alt fire, R reload, L lie, T toggle weapon, S
+// sprint), each use (U), seat (s) and item (i) choice, wheel step (> <).
+// `turn` sums the turns; `pitch` is the last aim pitch.
+std::string actionsOf(const std::vector<dice::hfe::game::SoldierInput>& inputs, float& turn, float& pitch)
+{
+	std::string out;
+	dice::hfe::game::SoldierInput was;
+	turn = 0;
+	for (const dice::hfe::game::SoldierInput& in : inputs) {
+		for (const auto& [name, now, before] : {std::tuple {'F', in.fire, was.fire}, std::tuple {'A', in.altFire, was.altFire},
+				 std::tuple {'R', in.reload, was.reload}, std::tuple {'L', in.lieKey, was.lieKey},
+				 std::tuple {'T', in.toggleWeapon, was.toggleWeapon}, std::tuple {'S', in.sprint, was.sprint}}) {
+			if (now != before) {
+				out += std::string {name} + (now ? "+" : "-");
+			}
+		}
+		out += in.use ? "U" : "";
+		out += in.switchSeat ? "s" + std::to_string(in.switchSeat) : "";
+		out += in.selectItem ? "i" + std::to_string(in.selectItem) : "";
+		out += in.itemStep > 0 ? ">" : in.itemStep < 0 ? "<" : "";
+		out += ' ';
+		turn += in.turn;
+		pitch = in.aimPitch;
+		was = in;
+	}
+	return out;
+}
+
+// A run of inputs a backlog must not lose any of: four keys tapped down/up
+// twice together, competing seat and item choices, two wheel steps, fire
+// held across two weapon switches, the look up past the soldier's 85 and
+// back down, then a steady turn (the moves that can fold).
+std::vector<dice::hfe::game::SoldierInput> backlogInputs()
+{
+	std::vector<dice::hfe::game::SoldierInput> inputs;
+	const auto add = [&inputs](auto&& set) {
+		dice::hfe::game::SoldierInput in;
+		in.aimPitch = inputs.empty() ? 0.0f : inputs.back().aimPitch;
+		set(in);
+		inputs.push_back(in);
+	};
+	for (int i = 0; i < 4; ++i) {
+		add([i](auto& in) { in.fire = in.use = in.lieKey = in.reload = i % 2 == 0; });
+	}
+	add([](auto& in) { in.switchSeat = 8; });
+	add([](auto& in) { in.switchSeat = 1; });
+	add([](auto& in) { in.selectItem = 9; });
+	add([](auto& in) { in.selectItem = 1; });
+	add([](auto& in) { in.itemStep = 1; });
+	add([](auto& in) { in.itemStep = 1; });
+	add([](auto& in) { in.fire = true, in.selectItem = 2; });
+	add([](auto& in) { in.fire = true, in.selectItem = 3; });
+	add([](auto&) {});
+	add([](auto& in) { in.aimPitch = 95; }); // the server holds it to 85
+	add([](auto& in) { in.aimPitch = 85; }); // then 75
+	for (int i = 0; i < 4; ++i) {
+		add([](auto& in) { in.turn = 2; });
+	}
+	return inputs;
+}
+
+} // namespace
+
+// The backlog's drain (net::drainBacklog) folds only moves with the same
+// keys: the decoded run does what the unfolded one does, press for press.
+TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
+{
+	std::deque<net::PlayerMove> moves;
+	float pitch = 0;
+	for (const dice::hfe::game::SoldierInput& in : backlogInputs()) {
+		moves.push_back(net::playerInputFrom(in, pitch).toMove(static_cast<int32_t>(moves.size())));
+		pitch = in.aimPitch;
+	}
+	const auto decode = [](const std::deque<net::PlayerMove>& queue, float& turn, float& lastPitch) {
+		net::MoveInputState state;
+		std::vector<dice::hfe::game::SoldierInput> inputs;
+		for (const net::PlayerMove& move : queue) {
+			inputs.push_back(net::soldierInputFromMove(move, state));
+		}
+		return actionsOf(inputs, turn, lastPitch);
+	};
+	float turn = 0, lastPitch = 0, drainedTurn = 0, drainedPitch = 0;
+	const std::string control = decode(moves, turn, lastPitch);
+	CHECK(control.find("F+") != std::string::npos && std::abs(lastPitch - 75) < 0.01f);
+	std::deque<net::PlayerMove> drained = moves;
+	int folds = 0;
+	while (net::drainBacklog(drained, 3)) {
+		++folds;
+	}
+	CHECK(folds > 0 && drained.size() + static_cast<size_t>(folds) == moves.size());
+	CHECK(drained.back().index == moves.back().index);
+	const std::string actions = decode(drained, drainedTurn, drainedPitch);
+	auto squeeze = [](std::string s) { s.erase(std::remove(s.begin(), s.end(), ' '), s.end()); return s; };
+	CHECK(squeeze(actions) == squeeze(control));
+	CHECK(std::abs(drainedTurn - turn) < 0.01f && std::abs(drainedPitch - lastPitch) < 0.01f);
+	// Each fold left the rest alone: nothing at or under `kept` folds.
+	std::deque<net::PlayerMove> three(moves.begin(), moves.begin() + 3);
+	CHECK(!net::drainBacklog(three, 3) && three.size() == 3);
+}
+
+// A joined player's moves arriving at once (a host behind by the burst):
+// the host drains the backlog, folding some, and steps every press, choice
+// and turn the client sent, ending on the client's last move.
+TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Joiner";
+	client.sendOnTicks = true;
+	bool burst = false;
+	int32_t firstBurst = -1;
+	std::deque<net::PlayerMove> sent;
+	client.onMoveSent = [&](const net::PlayerMove& move) {
+		if (burst) {
+			firstBurst = firstBurst < 0 ? move.index : firstBurst;
+			sent.push_back(move);
+		}
+	};
+	std::vector<dice::hfe::game::SoldierInput> stepped;
+	int32_t lastStepped = -1;
+	hosted.onMoveStepped = [&](int, int32_t index, const dice::hfe::game::SoldierInput& input) {
+		if (firstBurst >= 0 && index >= firstBurst) {
+			stepped.push_back(input);
+			lastStepped = index;
+		}
+	};
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	const auto step = [&] {
+		client.update();
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	// Its keep-alive moves stepped and none waiting.
+	for (int i = 0; i < 20; ++i) {
+		step();
+	}
+
+	const std::vector<dice::hfe::game::SoldierInput> inputs = backlogInputs();
+	burst = true;
+	float pitch = 0;
+	for (const dice::hfe::game::SoldierInput& in : inputs) {
+		client.setInput(net::playerInputFrom(in, pitch));
+		pitch = in.aimPitch;
+		client.simulatedTick();
+	}
+	burst = false;
+	CHECK(sent.size() == inputs.size());
+	CHECK(pumpUntil([&] { hosted.tick(); round.tick(1.0f / 30); }, [&] { return !sent.empty() && lastStepped == sent.back().index; }));
+	CHECK(!stepped.empty() && stepped.size() < sent.size()); // some folded
+
+	net::MoveInputState state;
+	std::vector<dice::hfe::game::SoldierInput> control;
+	for (const net::PlayerMove& move : sent) {
+		control.push_back(net::soldierInputFromMove(move, state));
+	}
+	float turn = 0, lastPitch = 0, hostTurn = 0, hostPitch = 0;
+	auto squeeze = [](std::string s) { s.erase(std::remove(s.begin(), s.end(), ' '), s.end()); return s; };
+	const std::string expected = squeeze(actionsOf(control, turn, lastPitch));
+	const std::string actual = squeeze(actionsOf(stepped, hostTurn, hostPitch));
+	if (actual != expected) {
+		std::printf("host stepped \"%s\", the client sent \"%s\"\n", actual.c_str(), expected.c_str());
+	}
+	CHECK(actual == expected);
+	CHECK(std::abs(hostTurn - turn) < 0.01f && std::abs(hostPitch - lastPitch) < 0.01f && std::abs(hostPitch - 75) < 0.01f);
 }

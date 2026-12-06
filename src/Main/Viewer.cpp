@@ -963,7 +963,13 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 				turn = 0;
 			}
 			const double seconds = static_cast<double>(now - start) / 1e9;
+			const double sinceTick = seconds - ticks.lastTickTime();
 			const int elapsedTicks = ticks.advance(seconds);
+			if (elapsedTicks > 0 && ticks.lastTickTime() == seconds) {
+				// The clock jumped to now (a frame over 10 ticks): a host's joined players' moves for the rest wait.
+				std::fprintf(stderr, "tick clock: resynced %.0f ms after the last tick, %d ticks dropped\n", sinceTick * 1000,
+					static_cast<int>(sinceTick / ticks.tickLength()) - elapsedTicks);
+			}
 			if (eventsStart) {
 				stats.add(Stats::Events, Stats::now() - eventsStart); // events, input and the controls
 			}

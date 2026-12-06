@@ -16,6 +16,8 @@
 #include "Net/GameProtocol.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <deque>
 
 namespace dice::hfe::net {
 
@@ -147,18 +149,46 @@ inline game::SoldierInput soldierInputFromMove(const PlayerMove& move, MoveInput
 	return input;
 }
 
-// Folds `older` into the move after it, for a server that steps two moves in
-// one tick (HostedGame drains a backlog so): the look is the two together
-// and a key held in either is held, so a tap and a turn still reach the
-// soldier. The rest (throttle, strafe) is the newer move's.
-inline void foldMove(const PlayerMove& older, PlayerMove& newer)
+// Whether `older` can be folded into the move after it with no press,
+// release or choice lost (soldierInputFromMove acts on a key's change, so
+// the same keys twice is one state): the same keys, no wheel step (one acts
+// each move), and looks that don't turn back (a pitch clamp between them
+// would keep part of the first) or overflow.
+inline bool foldable(const PlayerMove& older, const PlayerMove& newer)
 {
-	for (const int look : {kPIMouseLookX, kPIMouseLookY}) {
-		const auto i = static_cast<size_t>(look);
-		newer.axes[i] = static_cast<int16_t>(std::clamp(newer.axes[i] + older.axes[i], -32767, 32767));
+	if (older.triggersLow != newer.triggersLow || older.triggersHigh != newer.triggersHigh
+		|| older.axisPitchRoll != newer.axisPitchRoll || newer.trigger(kPINextItem) || newer.trigger(kPIPrevItem)) {
+		return false;
 	}
-	newer.triggersLow |= older.triggersLow;
-	newer.triggersHigh |= older.triggersHigh;
+	for (const int look : {kPIMouseLookX, kPIMouseLookY}) {
+		const int a = older.axes[static_cast<size_t>(look)], b = newer.axes[static_cast<size_t>(look)];
+		if ((a < 0 && b > 0) || (a > 0 && b < 0) || std::abs(a + b) > 32767) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// For a server that steps one move a tick and drains a backlog (HostedGame):
+// past `kept` waiting, the oldest foldable pair (foldable) becomes one move,
+// the newer with both looks. The older's throttle, strafe and stick axes
+// are lost: a tick of the client's movement the server doesn't step.
+// Returns whether a pair was folded (none may be: keys changing every move).
+inline bool drainBacklog(std::deque<PlayerMove>& moves, size_t kept)
+{
+	if (moves.size() <= kept) {
+		return false;
+	}
+	for (size_t i = 0; i + 1 < moves.size(); ++i) {
+		if (foldable(moves[i], moves[i + 1])) {
+			for (const int look : {kPIMouseLookX, kPIMouseLookY}) {
+				moves[i + 1].axes[static_cast<size_t>(look)] += moves[i].axes[static_cast<size_t>(look)];
+			}
+			moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace dice::hfe::net
