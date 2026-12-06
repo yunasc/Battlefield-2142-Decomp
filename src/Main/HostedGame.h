@@ -419,6 +419,8 @@ private:
 		uint32_t movesMissing = 0, ticksSinceFirstMove = 0;
 		// The weapon in hand's zoom, stepped by the moves' alternate fire (stepZoom).
 		std::string zoomWeapon;
+		const world::ObjectTemplate* zoomSoldier = nullptr; // whose camera's field of view is the base
+		float zoomBaseFov = 1.1f;                          // game::soldierCameraFov
 		anim::ZoomSettings zoomSettings;
 		anim::ZoomState zoom;
 		anim::FieldOfView fov;

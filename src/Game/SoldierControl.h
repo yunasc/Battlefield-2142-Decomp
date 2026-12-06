@@ -287,6 +287,8 @@ public:
 	// The weapon in hand zoomed (its zoom index not 0): standing, not
 	// sprinting, the soldier walks at speed index 2.
 	void setZoomed(bool zoomed, float lookScale = 1) { m_zoomed = zoomed; m_lookScale = lookScale > 0 ? lookScale : 1.0f; }
+	bool zoomed() const { return m_zoomed; }
+	float lookScale() const { return m_lookScale; }
 	SprintStamina& stamina() { return m_stamina; }
 	const SprintStamina& stamina() const { return m_stamina; }
 	float jumpLoss = 0;     // the soldier template's sprintLossAtJump (+0x308)

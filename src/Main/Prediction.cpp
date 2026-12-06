@@ -232,6 +232,8 @@ void SoldierPrediction::reconcile(int32_t lastMove, const net::NetworkableState&
 	// The moves the server hasn't taken yet, again.
 	for (size_t i = known ? 1 : 0; i < m_history.size(); ++i) {
 		Snapshot& next = m_history[i];
+		// Each with the zoom it was stepped with (setZoomed before step), not the record's.
+		m_control.setZoomed(next.control.zoomed(), next.control.lookScale());
 		tick(next.input, next.kickPitch, next.kickTurn);
 		next.inputState = m_input;
 		next.control = m_control;

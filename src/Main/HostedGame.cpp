@@ -2708,27 +2708,35 @@ void HostedGame::trackPlayers()
 // The client's moves already carry the zoom-scaled look.
 void HostedGame::stepZoom(Client& client, const game::GameWorld::PlayerInfo& self, bool altFire)
 {
-	constexpr float kBaseFieldOfView = 1.1f;
 	std::string weapon;
 	if (self.alive && !self.vehicle && !self.manDown) {
 		for (const auto& [slot, name] : self.carried) {
 			weapon = slot == self.inHandSlot ? name : weapon;
 		}
 	}
-	if (weapon != client.zoomWeapon) {
+	// The base: the soldier's camera's field of view, as the client's camera
+	// and prediction take it (game::soldierCameraFov, 0x00586420).
+	const world::Object* body = self.soldier ? m_round->objects().find(self.soldier) : nullptr;
+	const world::ObjectTemplate* soldier = body ? body->objectTemplate() : nullptr;
+	if (weapon != client.zoomWeapon || (soldier && soldier != client.zoomSoldier)) {
 		client.zoomWeapon = weapon;
+		if (soldier) {
+			client.zoomSoldier = soldier;
+			client.zoomBaseFov = game::soldierCameraFov(m_round->templates(), soldier);
+		}
 		client.zoomSettings = game::zoomSettingsOf(m_round->templates().find(weapon));
 		client.zoom.reset();
-		client.fov.set(kBaseFieldOfView, 0);
+		client.fov.set(client.zoomBaseFov, 0);
 	}
+	const float base = client.zoomBaseFov;
 	const anim::ZoomSettings& settings = client.zoomSettings;
 	if (settings.present()) {
 		if (altFire && !client.altFireWas && !self.reloading) {
 			const float factor = client.zoom.cycle(settings);
-			client.fov.set(factor > 0 ? factor : kBaseFieldOfView, settings.delay);
+			client.fov.set(factor > 0 ? factor : base, settings.delay);
 		} else if (self.reloading && !client.zoomReloadWas && client.zoom.level() > 0 && settings.zoomOutOnReload) {
 			client.zoom.reset();
-			client.fov.set(kBaseFieldOfView, settings.delay);
+			client.fov.set(base, settings.delay);
 		}
 	}
 	client.altFireWas = altFire;
@@ -2736,8 +2744,7 @@ void HostedGame::stepZoom(Client& client, const game::GameWorld::PlayerInfo& sel
 	client.zoom.tick();
 	client.fov.update(kTickSeconds);
 	const bool zoomed = client.zoom.level() > 0;
-	m_round->setZoomed(client.player, zoomed, zoomed ? client.fov.current / kBaseFieldOfView * settings.mouseSpeedMod : 1.0f,
-		client.zoom.level());
+	m_round->setZoomed(client.player, zoomed, zoomed ? client.fov.current / base * settings.mouseSpeedMod : 1.0f, client.zoom.level());
 }
 
 net::NetworkableState HostedGame::soldierState(uint32_t soldier, const world::ObjectTemplate& t,

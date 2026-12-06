@@ -722,6 +722,7 @@ public:
 		// The weapon's zoom level (setZoomed; 0 not zoomed): the soldier
 		// networkable's (0x005fc1a0), a followed player's first person.
 		int zoomLevel = 0;
+		float lookScale = 1; // setZoomed's (0x00586420)
 	};
 	std::vector<PlayerInfo> playerList() const;
 	bool playerInfo(int player, PlayerInfo& info) const;

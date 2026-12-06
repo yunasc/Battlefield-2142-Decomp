@@ -73,15 +73,12 @@ bool infantryRecoveryRoute(const ai::NavMesh* mesh, const ai::Vec3& from, const 
 // static_init 0x008dfe00/0x008dfe20), without the time step: it runs once
 // a 1/30 s tick, so a unit is 150 degrees a second. Under 0.001 counts as
 // none (0x0091fdc0). Zoomed in, both are scaled by the field of view over
-// the base one (0x00586420; the zoom's mouseSpeedMod is 1 everywhere):
-// the bots' too (stepZoom). The pitch is clamped to +-85 degrees (*0x00a68eb0 + 4,
+// its camera's (0x00586420, soldierCameraFov; the zoom's mouseSpeedMod is
+// 1 everywhere): the bots' too (stepZoom). The pitch is clamped to +-85 degrees (*0x00a68eb0 + 4,
 // 0x005890a0).
 constexpr float kInputDegreesPerTick = 5.0f;
 constexpr float kInputTicksPerSecond = 30.0f;
 constexpr float kPitchLimit = 85.0f;
-// The soldier camera's field of view (the camera template's default,
-// 0x00610fd0), radians.
-constexpr float kBaseFieldOfView = 1.1f;
 // The soldier's ControlInfo plugin (SoldierCtrl): proportionalConstant -7,
 // derivativeConstant -0.01, angleSpeedConstant 0.4.
 constexpr float kProportional = -7.0f;
@@ -4295,7 +4292,7 @@ void BotManager::handleWeapon(Bot& bot, const GameWorld::PlayerInfo& self, Soldi
 // zoomOutOnReload (0x005da630) and on a weapon change, and asks the
 // player's field of view for the level's factor over zoomDelay
 // (0x005da3f0 -> 0x00591740). The soldier turns by its look inputs times
-// that field of view over the camera's (1.1, 0x00610fd0) and the zoom's
+// that field of view over its camera's (soldierCameraFov) and the zoom's
 // mouseSpeedMod (0x00586420; see aim), walks at the zoomed speed index and
 // its deviation takes devModZoom (GameWorld::setZoomed). The sight is the
 // same zoomed or not: the sensing's cone (0x100ed700) takes its row of the
@@ -4303,21 +4300,27 @@ void BotManager::handleWeapon(Bot& bot, const GameWorld::PlayerInfo& self, Soldi
 void BotManager::stepZoom(Bot& bot, const GameWorld::PlayerInfo& self, float seconds)
 {
 	const std::string weapon = self.alive && !self.vehicle && !self.manDown ? weaponName(self, self.inHandSlot) : std::string();
-	if (weapon != bot.zoomWeapon) {
+	const world::Object* body = self.soldier ? m_world.objects().find(self.soldier) : nullptr;
+	const world::ObjectTemplate* soldier = body ? body->objectTemplate() : nullptr;
+	if (weapon != bot.zoomWeapon || (soldier && soldier != bot.zoomSoldier)) {
 		bot.zoomWeapon = weapon;
+		if (soldier) {
+			bot.zoomSoldier = soldier;
+			bot.zoomBaseFov = soldierCameraFov(m_world.templates(), soldier);
+		}
 		bot.zoomSettings = zoomSettingsOf(m_world.templates().find(weapon));
 		bot.zoom.reset();
-		bot.fov.set(kBaseFieldOfView, 0);
+		bot.fov.set(bot.zoomBaseFov, 0);
 	}
 	const anim::ZoomSettings& settings = bot.zoomSettings;
 	const bool pressed = bot.zoomPress && !bot.zoomKey;
 	if (settings.present()) {
 		if (pressed && !self.reloading) {
 			const float factor = bot.zoom.cycle(settings);
-			bot.fov.set(factor > 0 ? factor : kBaseFieldOfView, settings.delay);
+			bot.fov.set(factor > 0 ? factor : bot.zoomBaseFov, settings.delay);
 		} else if (self.reloading && !bot.zoomReloadWas && bot.zoom.level() > 0 && settings.zoomOutOnReload) {
 			bot.zoom.reset();
-			bot.fov.set(kBaseFieldOfView, settings.delay);
+			bot.fov.set(bot.zoomBaseFov, settings.delay);
 		}
 	}
 	bot.zoomReloadWas = self.reloading;
@@ -4326,7 +4329,7 @@ void BotManager::stepZoom(Bot& bot, const GameWorld::PlayerInfo& self, float sec
 	bot.zoom.tick();
 	bot.fov.update(seconds);
 	m_world.setZoomed(self.id, bot.zoom.level() > 0,
-		!self.vehicle && bot.zoom.level() > 0 ? bot.fov.current / kBaseFieldOfView * bot.zoomSettings.mouseSpeedMod : 1.0f,
+		!self.vehicle && bot.zoom.level() > 0 ? bot.fov.current / bot.zoomBaseFov * bot.zoomSettings.mouseSpeedMod : 1.0f,
 		bot.zoom.level());
 }
 
@@ -7211,7 +7214,7 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	// Zoomed in, a unit turns the soldier by the field of view over the
 	// camera's times mouseSpeedMod (0x00586420).
 	const float zoomScale = !self.vehicle && bot.zoom.level() > 0
-		? bot.fov.current / kBaseFieldOfView * bot.zoomSettings.mouseSpeedMod
+		? bot.fov.current / bot.zoomBaseFov * bot.zoomSettings.mouseSpeedMod
 		: 1.0f;
 	float turn = right * kInputDegreesPerTick * kInputTicksPerSecond * seconds * zoomScale;
 	// Not past the target in one tick.
@@ -7491,9 +7494,29 @@ anim::ZoomSettings zoomSettingsOf(const world::ObjectTemplate* weapon)
 		}
 	}
 	settings.delay = settingNumber(weapon, "zoom.zoomDelay", 0.5f);
+	settings.lod = static_cast<int>(settingNumber(weapon, "zoom.zoomLod", 0));
+	settings.disableMuzzle = settingNumber(weapon, "zoom.disableMuzzleWhenZoomed", 0) != 0;
 	settings.mouseSpeedMod = settingNumber(weapon, "zoom.mouseSpeedMod", 1);
 	settings.zoomOutOnReload = settingNumber(weapon, "zoom.zoomOutOnReload", 1) != 0;
+	settings.useFineTuning = settingNumber(weapon, "zoom.useZoomFineTuning", 0) != 0;
+	settings.fineTuneSteps = static_cast<int>(settingNumber(weapon, "zoom.zoomFineTuneSteps", 1));
+	settings.fineTuningNeedsUnlock = settingNumber(weapon, "zoom.zoomFineTuningNeedsUnlock", 1) != 0;
+	settings.zoomWhenBusy = settingNumber(weapon, "zoom.zoomWhenBusy", 0) != 0;
+	settings.allowZoomOnHeat = settingNumber(weapon, "allowZoomOnHeat", 0) != 0; // 0x004e1f2f, +0x2d0
 	return settings;
+}
+
+float soldierCameraFov(const world::ObjectTemplateManager& templates, const world::ObjectTemplate* soldier)
+{
+	if (soldier) {
+		for (const world::ChildTemplate& child : soldier->children()) {
+			const world::ObjectTemplate* t = templates.find(child.name);
+			if (t && t->typeName() == "Camera") {
+				return settingNumber(t, "insideFOV", 1.1f);
+			}
+		}
+	}
+	return 1.1f;
 }
 
 bool zoomStatementPress(bool moving, bool zoomed, bool ready)

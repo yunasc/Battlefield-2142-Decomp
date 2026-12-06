@@ -2,6 +2,7 @@
 
 #include "HudWorld.h"
 
+#include "Game/Bots.h"
 #include "Game/GameWorld.h"
 #include "Render/RenderMath.h"
 #include "World/Object.h"
@@ -960,36 +961,6 @@ bool PlayerCamera::externalView(View& view, float aspect) const
 	return true;
 }
 
-namespace {
-
-// A weapon's DefaultZoomComp (template defaults 0x005dacc0), none without one.
-anim::ZoomSettings zoomSettings(const world::ObjectTemplate& weapon)
-{
-	anim::ZoomSettings zoom;
-	const auto& components = weapon.components();
-	if (std::find(components.begin(), components.end(), "DefaultZoomComp") == components.end()) {
-		return zoom;
-	}
-	std::istringstream factors(text(weapon, "zoom.addZoomFactor.list"));
-	for (float f; factors >> f;) {
-		if (std::find(zoom.factors.begin(), zoom.factors.end(), f) == zoom.factors.end()) {
-			zoom.factors.push_back(f); // duplicates skipped (0x005dae50)
-		}
-	}
-	zoom.delay = number(weapon, "zoom.zoomDelay", 0.5f);
-	zoom.lod = static_cast<int>(number(weapon, "zoom.zoomLod", 0));
-	zoom.disableMuzzle = number(weapon, "zoom.disableMuzzleWhenZoomed", 0) != 0;
-	zoom.mouseSpeedMod = number(weapon, "zoom.mouseSpeedMod", 1);
-	zoom.zoomOutOnReload = number(weapon, "zoom.zoomOutOnReload", 1) != 0;
-	zoom.useFineTuning = number(weapon, "zoom.useZoomFineTuning", 0) != 0;
-	zoom.fineTuneSteps = static_cast<int>(number(weapon, "zoom.zoomFineTuneSteps", 1));
-	zoom.fineTuningNeedsUnlock = number(weapon, "zoom.zoomFineTuningNeedsUnlock", 1) != 0;
-	zoom.zoomWhenBusy = number(weapon, "zoom.zoomWhenBusy", 0) != 0;
-	zoom.allowZoomOnHeat = number(weapon, "allowZoomOnHeat", 0) != 0; // 0x004e1f2f, +0x2d0
-	return zoom;
-}
-
-} // namespace
 
 void PlayerCamera::stepSeatZoom(const Me& me, bool altPressed, float seconds)
 {
@@ -1010,7 +981,7 @@ void PlayerCamera::stepSeatZoom(const Me& me, bool altPressed, float seconds)
 	if (gun != m_seatGun) {
 		// Another seat, gun or none: a new zoom component at level 0.
 		m_seatGun = gun;
-		m_seatZoom.reset(gun ? zoomSettings(*gun) : anim::ZoomSettings {}, base);
+		m_seatZoom.reset(game::zoomSettingsOf(gun), base);
 	}
 	const game::FireArm* firearm = gun ? m_round.gun(me.vehicle, me.seat) : nullptr;
 	const bool looking = m_mode == game::camera::Mode::Inside || m_mode == game::camera::Mode::Nose;
@@ -1074,12 +1045,11 @@ void PlayerCamera::tick(float seconds)
 				m_eye.poses[pose] = p[1]; // x and z are dropped (0x005c0c70)
 			}
 		}
-		m_baseFov = 1.1f; // the camera template's default (0x00610fd0)
+		m_baseFov = game::soldierCameraFov(m_round.templates(), soldierTemplate);
 		m_cameraStart = 0;
 		for (const world::ChildTemplate& child : soldierTemplate->children()) {
 			const world::ObjectTemplate* t = m_round.templates().find(child.name);
 			if (t && isCamera(*t)) {
-				m_baseFov = number(*t, "insideFOV", 1.1f);
 				m_cameraStart = child.position.y;
 				break;
 			}
@@ -1151,7 +1121,7 @@ void PlayerCamera::tick(float seconds)
 					}
 				};
 			bundles(*weaponTemplate, {0, 0, 0}, 0);
-			m_zoomSettings = zoomSettings(*weaponTemplate);
+			m_zoomSettings = game::zoomSettingsOf(weaponTemplate);
 			m_muzzles = game::fireBundles(m_round.templates(), *weaponTemplate);
 			m_zoomMuzzles = game::fireBundles(m_round.templates(), *weaponTemplate, true);
 		}

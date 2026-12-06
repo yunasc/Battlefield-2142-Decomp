@@ -406,8 +406,15 @@ int guidedMoveStep(bool& engaged, float distance, float minRange, float maxRange
 // through 0x0088a8c0 with the zoom component's input, its slot 0xa8, when
 // the item's zoom template, class 0x94e5, has a factor that isn't 0,
 // 0x005da9a0; 0x40, PINone, otherwise): the weapon's DefaultZoomComp
-// levels (zoom.addZoomFactor, as the player's camera reads them).
+// levels (zoom.addZoomFactor), the player's camera's, a joined player's on
+// the host and the bots' alike (template defaults 0x005dacc0).
 anim::ZoomSettings zoomSettingsOf(const world::ObjectTemplate* weapon);
+// The soldier's camera's field of view (radians): its Camera child's
+// insideFOV (the camera template's default 1.1, 0x00610fd0). The zoom's
+// look scale (0x00586420) is the player's field of view over his camera's
+// (slot 0x58, 0x00610150: insideFOV, worldFOV outside; the soldier camera
+// has the two equal, 1.0 Vanilla, 1.22 Project Remaster), times mouseSpeedMod.
+float soldierCameraFov(const world::ObjectTemplateManager& templates, const world::ObjectTemplate* soldier);
 // The fire plans' zoom statement (0x100d8250, vtable 0x1011a9f0, made by
 // 0x100d8160; added by the fire statements 0x100777a0 and the guided ones
 // 0x100781e0 for a soldier bot, the object's flag bit 9, whose weapon has
@@ -1462,6 +1469,8 @@ private:
 		anim::ZoomState zoom;
 		anim::FieldOfView fov;
 		std::string zoomWeapon;
+		const world::ObjectTemplate* zoomSoldier = nullptr; // whose camera's field of view is the base
+		float zoomBaseFov = 1.1f;                          // soldierCameraFov
 		bool zoomPress = false, zoomKey = false, zoomReloadWas = false;
 		// A helicopter's pilot (src/AI/Heli): the controller's inputs and
 		// airborne flag (bot +0x140), the plan's hover point and its take-off

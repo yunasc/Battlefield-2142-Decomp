@@ -4,6 +4,8 @@
 
 #include "Console/Console.h"
 #include "Console/ConsoleBinding.h"
+#include "Animation/FirstPerson.h"
+#include "Game/Bots.h"
 #include "Game/CombatAreas.h"
 #include "Game/GameLogic.h"
 #include "Game/GameWorld.h"
@@ -4600,4 +4602,202 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 	}
 	CHECK(firing(control) == 6 && firing(stepped) == firing(control));
 	CHECK(std::abs(hostTurn - turn) < 0.01f && std::abs(hostPitch - lastPitch) < 0.01f && std::abs(hostPitch - 75) < 0.01f);
+}
+
+// The shipped sniper rifles' scopes fine-tune (zoom.useZoomFineTuning): the
+// press knows levels 0 and 1 (0x005da670), on the host and the bots as on
+// the camera, all through game::zoomSettingsOf. The soldier's camera's field
+// of view, the zoom's look scale's base (0x00586420): 1.0 Vanilla, 1.22
+// Project Remaster. A three-level scope without fine tuning (none ships)
+// still steps through every level.
+TEST(Host_ShippedScopesFineTuneAndTheSoldierCameraFov)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const auto& [mod, cameraFov] : {std::pair {"mods/bf2142", 1.0f}, std::pair {"mods/Project_Remaster_v17_Final", 1.22f}}) {
+		if (!test::runs(mod)) continue;
+		dice::hfe::io::FileManager files;
+		files.setRootPath(gameDir);
+		files.addSearchPath(mod);
+		if (std::string(mod) != "mods/bf2142") {
+			files.addSearchPath("mods/bf2142");
+		}
+		files.setMountingAllowed(true);
+		dice::hfe::Console console(&files);
+		dice::hfe::bindMethod(console, "fileManager.mountArchive", dice::hfe::ConsoleAccess::Anyone,
+			[&files](std::string archive, std::string mountPoint, bool) { files.mountArchive(archive, mountPoint); }, 2);
+		std::string out;
+		CHECK(console.run("ServerArchives.con", {}, out));
+		files.setMountingAllowed(false);
+		dice::hfe::world::ObjectTemplateManager templates;
+		dice::hfe::world::ObjectManager objects;
+		dice::hfe::world::registerWorldConsoleMethods(console, templates, objects);
+		templates.setCurrentFileProvider([&console] { return console.currentFile(); });
+		std::vector<std::string> untyped;
+		std::ifstream table(std::string(BF2142_SOURCE_DIR) + "/symbols/BF2142.exe.console.csv");
+		std::string line;
+		std::getline(table, line);
+		while (std::getline(table, line)) {
+			std::vector<std::string> cols;
+			std::stringstream row(line);
+			for (std::string col; std::getline(row, col, ',');) {
+				cols.push_back(col);
+			}
+			if (cols.size() >= 6 && cols[0] == "ObjectTemplate" && !console.hasMethod("ObjectTemplate." + cols[1])
+				&& (cols[2] == "property" || (cols[2] == "method" && cols[4] == "1" && cols[5] == "1"))) {
+				untyped.push_back(cols[1]);
+			}
+		}
+		dice::hfe::world::registerUntypedTemplateProperties(console, templates, untyped);
+		templates.setLoading(true);
+		dice::hfe::world::loadObjectTemplates(console, files, "Objects/", false);
+		templates.setLoading(false);
+		for (const char* rifle : {"as_sni", "eu_sni", "unl_adv_sni"}) {
+			const dice::hfe::anim::ZoomSettings zoom = dice::hfe::game::zoomSettingsOf(templates.find(rifle));
+			CHECK(zoom.useFineTuning && zoom.factors.size() == 3);
+			dice::hfe::anim::ZoomState state;
+			zoom.factors.size() == 3 ? state.cycle(zoom) : 0.0f;
+			const int first = state.level();
+			state.cycle(zoom);
+			if (first != 1 || state.level() != 0) {
+				std::printf("%s %s: presses gave levels %d then %d\n", mod, rifle, first, state.level());
+			}
+			CHECK(first == 1 && state.level() == 0);
+		}
+		for (const char* soldier : {"us_light_soldier", "pac_light_soldier"}) {
+			const float fov = dice::hfe::game::soldierCameraFov(templates, templates.find(soldier));
+			if (std::abs(fov - cameraFov) > 1e-5f) {
+				std::printf("%s %s: camera field of view %f\n", mod, soldier, fov);
+			}
+			CHECK(std::abs(fov - cameraFov) < 1e-5f);
+		}
+	}
+	dice::hfe::anim::ZoomSettings threeLevels;
+	threeLevels.factors = {0, 0.5f, 0.25f};
+	dice::hfe::anim::ZoomState state;
+	int levels[3];
+	for (int& level : levels) {
+		state.cycle(threeLevels);
+		level = state.level();
+	}
+	CHECK(levels[0] == 1 && levels[1] == 2 && levels[2] == 0);
+}
+
+// A joined player's sniper scope on the host (HostedGame::stepZoom): two
+// alternate fire presses zoom in and out, as the client's camera does
+// (fine tuning: levels 0 and 1), and the look's scale, the crouched zoomed
+// speed's, is the factor over the soldier's camera's field of view, not 1.1.
+TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	range.templates.registerType(4, "GenericFireArm");
+	range.templates.registerType(6, "Kit");
+	range.templates.registerType(7, "Camera");
+	dice::hfe::world::ObjectTemplate* camera = range.templates.create("Camera", "test_soldier_camera");
+	camera->settings()["insideFOV"] = "1.22";
+	for (const char* name : {"us_light_soldier", "pac_light_soldier"}) {
+		range.templates.find(name)->children().push_back({"test_soldier_camera", {}, {}});
+	}
+	dice::hfe::world::ObjectTemplate* rifle = range.templates.create("GenericFireArm", "test_sni");
+	rifle->components().push_back("DefaultZoomComp");
+	rifle->settings()["zoom.addZoomFactor.list"] = "0 0.312 0.106";
+	rifle->settings()["zoom.useZoomFineTuning"] = "1";
+	rifle->settings()["zoom.zoomDelay"] = "0";
+	rifle->settings()["itemIndex"] = "1";
+	rifle->settings()["fire.roundsPerMinute"] = "60";
+	rifle->settings()["ammo.magSize"] = "4";
+	dice::hfe::world::ObjectTemplate* kit = range.templates.create("Kit", "test_recon_kit");
+	kit->children().push_back({"test_sni", {}, {}});
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Joiner";
+	client.sendOnTicks = true;
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	dice::hfe::game::SoldierInput input;
+	const auto step = [&] {
+		client.setInput(net::playerInputFrom(input));
+		client.update();
+		client.simulatedTick();
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int id = client.world().localPlayer();
+	round.setKit(id, "test_recon_kit", "us_light_soldier");
+	CHECK(round.spawnSoldier(id));
+	dice::hfe::game::GameWorld::PlayerInfo info;
+	const auto infoNow = [&] { return round.playerInfo(id, info) ? info : dice::hfe::game::GameWorld::PlayerInfo {}; };
+	CHECK(pumpUntil(step, [&] { return infoNow().alive; }));
+	input.selectItem = 1; // the rifle in hand (the 1 key)
+	CHECK(pumpUntil(step, [&] { return infoNow().inHandSlot == 1; }));
+	input.selectItem = 0;
+	for (int i = 0; i < 5; ++i) {
+		step();
+	}
+	std::vector<int> levels;
+	float scaleIn = 0;
+	for (int press = 0; press < 2; ++press) {
+		input.altFire = true;
+		CHECK(pumpUntil(step, [&] { return infoNow().zoomLevel != (press == 0 ? 0 : 1); }, 2000));
+		levels.push_back(infoNow().zoomLevel);
+		if (press == 0) {
+			step(); // the field of view's step after the press (zoomDelay 0)
+			scaleIn = infoNow().lookScale;
+		}
+		input.altFire = false;
+		for (int i = 0; i < 10; ++i) {
+			step();
+		}
+	}
+	if (levels != std::vector<int> {1, 0} || std::abs(scaleIn - 0.312f / 1.22f) > 1e-4f) {
+		std::printf("host zoom levels %d %d, look scale %f (want %f)\n", levels.size() > 0 ? levels[0] : -1,
+			levels.size() > 1 ? levels[1] : -1, scaleIn, 0.312f / 1.22f);
+	}
+	CHECK(levels == (std::vector<int> {1, 0}));
+	CHECK(std::abs(scaleIn - 0.312f / 1.22f) < 1e-4f);
+	CHECK(std::abs(infoNow().lookScale - 1.0f) < 1e-6f);
+}
+
+// The client's replay after a record (SoldierPrediction::reconcile): each
+// move again with the zoom it was stepped with. Crouched, the zoomed speed
+// is the look's scale's (0x00588420), so moves sent zoomed after the
+// acknowledged one replay as slowly as they were predicted.
+TEST(NetHost_PredictionReplaysEachMovesZoom)
+{
+	HostRange range;
+	host::SoldierPrediction prediction(*range.round);
+	net::NetworkableState none;
+	prediction.start(range.templates.find("pac_light_soldier"), 0, none, {0, 0, 0});
+	dice::hfe::game::SoldierInput crouchedWalk;
+	crouchedWalk.pose = dice::hfe::game::SoldierPose::Crouch;
+	crouchedWalk.throttle = 1;
+	int32_t index = 1;
+	for (; index <= 15; ++index) {
+		prediction.step(net::playerInputFrom(crouchedWalk).toMove(index));
+	}
+	const int32_t acknowledged = index - 1;
+	const net::Vec3f there = prediction.feet();
+	prediction.setZoomed(true, 0.25f);
+	for (; index <= 30; ++index) {
+		prediction.step(net::playerInputFrom(crouchedWalk).toMove(index));
+	}
+	const net::Vec3f predicted = prediction.feet();
+	prediction.reconcile(acknowledged, none, there);
+	const net::Vec3f replayed = prediction.feet();
+	const float off = std::sqrt((replayed.x - predicted.x) * (replayed.x - predicted.x) + (replayed.z - predicted.z) * (replayed.z - predicted.z));
+	const float walked = std::sqrt((predicted.x - there.x) * (predicted.x - there.x) + (predicted.z - there.z) * (predicted.z - there.z));
+	if (off > 1e-3f) {
+		std::printf("replayed %f m off the prediction (walked %f m zoomed)\n", off, walked);
+	}
+	CHECK(walked > 0.05f && off < 1e-3f);
+	CHECK(prediction.control().zoomed() && std::abs(prediction.control().lookScale() - 0.25f) < 1e-6f);
 }

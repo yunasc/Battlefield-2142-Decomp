@@ -6073,6 +6073,7 @@ bool GameWorld::playerInfo(int id, PlayerInfo& info) const
 	info.sprinting = player->control.stamina().sprinting();
 	info.jumpHold = player->control.jumpHold();
 	info.zoomLevel = player->alive ? player->zoomLevel : 0;
+	info.lookScale = player->alive ? player->lookScale : 1.0f;
 	if (player->alive && player->vehicle) {
 		const FireArm* seatGun = gun(player->vehicle, player->seat);
 		info.heat = seatGun ? seatGun->heat() : 0.0f;
