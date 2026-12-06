@@ -174,7 +174,12 @@ HostedGame::HostedGame(game::GameWorld& round, game::GameLogic& logic, world::Ob
 			// the last to the player's move list (player slot 0xa8,
 			// 0x00583770), which has no limit.
 			it->second.moves.push_back(move);
-			++it->second.movesReceived;
+			Client& c = it->second;
+			if (c.lastMoveIndex >= 0 && move.index > c.lastMoveIndex + 1) {
+				c.movesMissing += static_cast<uint32_t>(move.index - c.lastMoveIndex - 1);
+			}
+			c.firstMoveIndex = c.firstMoveIndex < 0 ? move.index : c.firstMoveIndex;
+			c.lastMoveIndex = move.index;
 			it->second.mostWaiting = std::max(it->second.mostWaiting, it->second.moves.size());
 		}
 	};
@@ -188,8 +193,9 @@ HostedGame::~HostedGame()
 		if (onLog) {
 			onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(client.ticksStarved) + " ticks without one, at most "
 				+ std::to_string(client.mostWaiting) + " waiting, " + std::to_string(client.moves.size()) + " at the end, "
-				+ std::to_string(client.movesFolded) + " folded, " + std::to_string(client.movesReceived) + " received over "
-				+ std::to_string(client.ticksPlaying) + " ticks");
+				+ std::to_string(client.movesFolded) + " folded, moves " + std::to_string(client.firstMoveIndex) + ".."
+				+ std::to_string(client.lastMoveIndex) + " (" + std::to_string(client.movesMissing) + " missing) over "
+				+ std::to_string(client.ticksSinceFirstMove) + " ticks");
 		}
 	}
 	m_server.stop();
@@ -1122,8 +1128,9 @@ void HostedGame::left(int id)
 	if (onLog) {
 		onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(it->second.ticksStarved) + " ticks without one, at most "
 			+ std::to_string(it->second.mostWaiting) + " waiting, " + std::to_string(it->second.moves.size()) + " at the end, "
-			+ std::to_string(it->second.movesFolded) + " folded, " + std::to_string(it->second.movesReceived) + " received over "
-			+ std::to_string(it->second.ticksPlaying) + " ticks");
+			+ std::to_string(it->second.movesFolded) + " folded, moves " + std::to_string(it->second.firstMoveIndex) + ".."
+			+ std::to_string(it->second.lastMoveIndex) + " (" + std::to_string(it->second.movesMissing) + " missing) over "
+			+ std::to_string(it->second.ticksSinceFirstMove) + " ticks");
 	}
 	m_clients.erase(it);
 	// The game server's destroyPlayer (0x004acfb0): the round lets the
@@ -2205,7 +2212,7 @@ void HostedGame::applyMoves()
 		}
 		// The move the round stepped last tick is the record's from now on.
 		client.stepped = client.stepping;
-		++client.ticksPlaying;
+		client.ticksSinceFirstMove += client.firstMoveIndex >= 0;
 		// The server's player step (0x004ac660 from 0x004ad5c0, each tick
 		// for each player not an AI): the move list's first move is taken
 		// (0x004ac370 keeps it as the last, +0x10 / +0x14) and decoded into

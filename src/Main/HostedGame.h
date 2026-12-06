@@ -411,7 +411,12 @@ private:
 		uint32_t ticksStarved = 0;               // for the log
 		size_t mostWaiting = 0;                  // the most moves waiting at once, for the log
 		uint32_t movesFolded = 0;                // moves folded into the next to drain a backlog, for the log
-		uint32_t movesReceived = 0, ticksPlaying = 0; // moves appended and ticks stepped, for the log (more moves: a slower host clock)
+		// For the log: the first and last move index received, the indices
+		// skipped (moves the host never got), the ticks stepped since the
+		// first. The index span over the ticks compares the two clocks (a
+		// host's resync drops ticks; a longer span with none: a slower clock).
+		int32_t firstMoveIndex = -1, lastMoveIndex = -1;
+		uint32_t movesMissing = 0, ticksSinceFirstMove = 0;
 		// The weapon in hand's zoom, stepped by the moves' alternate fire (stepZoom).
 		std::string zoomWeapon;
 		anim::ZoomSettings zoomSettings;

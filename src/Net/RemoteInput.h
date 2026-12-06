@@ -171,21 +171,28 @@ inline bool foldable(const PlayerMove& older, const PlayerMove& newer)
 
 // For a server that steps one move a tick and drains a backlog (HostedGame):
 // past `kept` waiting, the oldest foldable pair (foldable) becomes one move,
-// the newer with both looks. The older's throttle, strafe and stick axes
-// are lost: a tick of the client's movement the server doesn't step.
+// the newer with both looks. A pair whose older move asks nothing but a look
+// (no key, no throttle, strafe or stick) goes first: that loses nothing.
+// Otherwise the older's keys and axes are a tick the server doesn't step (a
+// round of held automatic fire, a tick of movement).
 // Returns whether a pair was folded (none may be: keys changing every move).
 inline bool drainBacklog(std::deque<PlayerMove>& moves, size_t kept)
 {
 	if (moves.size() <= kept) {
 		return false;
 	}
-	for (size_t i = 0; i + 1 < moves.size(); ++i) {
-		if (foldable(moves[i], moves[i + 1])) {
-			for (const int look : {kPIMouseLookX, kPIMouseLookY}) {
-				moves[i + 1].axes[static_cast<size_t>(look)] += moves[i].axes[static_cast<size_t>(look)];
+	const auto idle = [](const PlayerMove& m) {
+		return !m.triggersLow && !m.triggersHigh && !m.axes[kPIYaw] && !m.axes[kPIPitch] && !m.axes[kPIRoll] && !m.axes[kPIThrottle];
+	};
+	for (const bool idleOnly : {true, false}) {
+		for (size_t i = 0; i + 1 < moves.size(); ++i) {
+			if ((!idleOnly || idle(moves[i])) && foldable(moves[i], moves[i + 1])) {
+				for (const int look : {kPIMouseLookX, kPIMouseLookY}) {
+					moves[i + 1].axes[static_cast<size_t>(look)] += moves[i].axes[static_cast<size_t>(look)];
+				}
+				moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
+				return true;
 			}
-			moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
-			return true;
 		}
 	}
 	return false;

@@ -4437,9 +4437,11 @@ std::string actionsOf(const std::vector<dice::hfe::game::SoldierInput>& inputs, 
 }
 
 // A run of inputs a backlog must not lose any of: four keys tapped down/up
-// twice together, competing seat and item choices, two wheel steps, fire
-// held across two weapon switches, the look up past the soldier's 85 and
-// back down, then a steady turn (the moves that can fold).
+// twice together, competing seat and item choices (seat 8 and item 9, then
+// 1 and 1), two wheel steps, fire held across two weapon switches and two
+// ticks more, the look up past the soldier's 85 and back down, then a steady
+// turn (the moves that fold first: they ask nothing but a look). 28 moves: a
+// burst inside the client's 30-packet send window.
 std::vector<dice::hfe::game::SoldierInput> backlogInputs()
 {
 	std::vector<dice::hfe::game::SoldierInput> inputs;
@@ -4452,18 +4454,18 @@ std::vector<dice::hfe::game::SoldierInput> backlogInputs()
 	for (int i = 0; i < 4; ++i) {
 		add([i](auto& in) { in.fire = in.use = in.lieKey = in.reload = i % 2 == 0; });
 	}
-	add([](auto& in) { in.switchSeat = 8; });
-	add([](auto& in) { in.switchSeat = 1; });
-	add([](auto& in) { in.selectItem = 9; });
-	add([](auto& in) { in.selectItem = 1; });
+	add([](auto& in) { in.switchSeat = 8, in.selectItem = 9; });
+	add([](auto& in) { in.switchSeat = 1, in.selectItem = 1; });
 	add([](auto& in) { in.itemStep = 1; });
 	add([](auto& in) { in.itemStep = 1; });
 	add([](auto& in) { in.fire = true, in.selectItem = 2; });
 	add([](auto& in) { in.fire = true, in.selectItem = 3; });
+	add([](auto& in) { in.fire = true; });
+	add([](auto& in) { in.fire = true; });
 	add([](auto&) {});
 	add([](auto& in) { in.aimPitch = 95; }); // the server holds it to 85
 	add([](auto& in) { in.aimPitch = 85; }); // then 75
-	for (int i = 0; i < 4; ++i) {
+	for (int i = 0; i < 13; ++i) {
 		add([](auto& in) { in.turn = 2; });
 	}
 	return inputs;
@@ -4506,6 +4508,13 @@ TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
 	// Each fold left the rest alone: nothing at or under `kept` folds.
 	std::deque<net::PlayerMove> three(moves.begin(), moves.begin() + 3);
 	CHECK(!net::drainBacklog(three, 3) && three.size() == 3);
+	// A move asking nothing but a look folds before a held key's.
+	net::PlayerMove fire, look;
+	fire.setTrigger(net::kPIFire, true);
+	look.setAxis(net::kPIMouseLookX, 0.4f);
+	std::deque<net::PlayerMove> heldThenIdle {fire, fire, look, look};
+	CHECK(net::drainBacklog(heldThenIdle, 3) && heldThenIdle.size() == 3 && heldThenIdle[1].trigger(net::kPIFire)
+		&& heldThenIdle[2].axes[net::kPIMouseLookX] == 80);
 }
 
 // A joined player's moves arriving at once (a host behind by the burst):
@@ -4565,7 +4574,7 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 		client.simulatedTick();
 	}
 	burst = false;
-	CHECK(sent.size() == inputs.size());
+	CHECK(sent.size() == inputs.size() && sent.size() == 28);
 	CHECK(pumpUntil([&] { hosted.tick(); round.tick(1.0f / 30); }, [&] { return !sent.empty() && lastStepped == sent.back().index; }));
 	CHECK(!stepped.empty() && stepped.size() < sent.size()); // some folded
 
@@ -4582,5 +4591,13 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 		std::printf("host stepped \"%s\", the client sent \"%s\"\n", actual.c_str(), expected.c_str());
 	}
 	CHECK(actual == expected);
+	// Every tick of held fire stepped: the folds took the moves asking nothing.
+	const auto firing = [](const std::vector<dice::hfe::game::SoldierInput>& run) {
+		return std::count_if(run.begin(), run.end(), [](const dice::hfe::game::SoldierInput& in) { return in.fire; });
+	};
+	if (firing(stepped) != firing(control)) {
+		std::printf("host stepped %d ticks of fire, the client sent %d\n", static_cast<int>(firing(stepped)), static_cast<int>(firing(control)));
+	}
+	CHECK(firing(control) == 6 && firing(stepped) == firing(control));
 	CHECK(std::abs(hostTurn - turn) < 0.01f && std::abs(hostPitch - lastPitch) < 0.01f && std::abs(hostPitch - 75) < 0.01f);
 }
