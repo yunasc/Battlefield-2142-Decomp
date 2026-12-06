@@ -580,6 +580,14 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 			bool focusGained = false;
 			while (SDL_PollEvent(&event)) {
 				if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) focusGained = true;
+				// For the logs: a window that can't be seen isn't drawn (below).
+				for (const auto& [type, name] : {std::pair {SDL_EVENT_WINDOW_HIDDEN, "hidden"}, std::pair {SDL_EVENT_WINDOW_SHOWN, "shown"},
+						 std::pair {SDL_EVENT_WINDOW_OCCLUDED, "occluded"}, std::pair {SDL_EVENT_WINDOW_EXPOSED, "exposed"},
+						 std::pair {SDL_EVENT_WINDOW_MINIMIZED, "minimized"}, std::pair {SDL_EVENT_WINDOW_RESTORED, "restored"}}) {
+					if (event.type == type) {
+						std::fprintf(stderr, "window: %s\n", name);
+					}
+				}
 				if (sdlControllers && sdlControllers->handle(event)) {
 					continue;
 				}
@@ -1071,6 +1079,18 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 				camera.right() * ((key(SDL_SCANCODE_D) - key(SDL_SCANCODE_A)) * speed) +
 				render::Vec3f {0, (key(SDL_SCANCODE_E) - key(SDL_SCANCODE_Q)) * speed, 0};
 
+			// Not drawn while hidden or minimized (no screenshot due): Metal's
+			// next drawable then waits its 1 s timeout for frames never shown,
+			// and the tick clock drops the ticks past 10 (a host's joined
+			// players' moves pile up). The ticks go on; the loop sleeps to the
+			// next one. (Not SDL_WINDOW_OCCLUDED: after a hide and show it
+			// stays set, with no exposed event, on macOS with SDL 3.4.12.)
+			if ((SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) && shown.shot.empty()) {
+				const double wait = std::clamp(ticks.nextTickTime() - seconds, 0.0, static_cast<double>(ticks.tickLength()));
+				SDL_DelayNS(static_cast<Uint64>(wait * 1e9));
+				stats.dropFrame(Stats::now());
+				continue;
+			}
 			SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu->device());
 			SDL_GPUTexture* swapchain = nullptr;
 			Uint32 width = 0;
