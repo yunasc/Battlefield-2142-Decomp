@@ -543,6 +543,7 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 		MenuCursor menuCursor;
 		using Stats = render::FrameStats;
 		Stats& stats = Stats::get();
+		Uint64 fullscreenChangeUntil = 0; // a fullscreen change asked for and not yet done (SDL_GetTicksNS, a 3 s cap)
 		while (running) {
 			const uint64_t eventsStart = stats.enabled() ? Stats::now() : 0;
 			const bool wanted = options.wantsPointer && options.wantsPointer();
@@ -580,10 +581,14 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 			bool focusGained = false;
 			while (SDL_PollEvent(&event)) {
 				if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) focusGained = true;
+				if (event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+					fullscreenChangeUntil = 0;
+				}
 				// For the logs: a window that can't be seen isn't drawn (below).
 				for (const auto& [type, name] : {std::pair {SDL_EVENT_WINDOW_HIDDEN, "hidden"}, std::pair {SDL_EVENT_WINDOW_SHOWN, "shown"},
 						 std::pair {SDL_EVENT_WINDOW_OCCLUDED, "occluded"}, std::pair {SDL_EVENT_WINDOW_EXPOSED, "exposed"},
-						 std::pair {SDL_EVENT_WINDOW_MINIMIZED, "minimized"}, std::pair {SDL_EVENT_WINDOW_RESTORED, "restored"}}) {
+						 std::pair {SDL_EVENT_WINDOW_MINIMIZED, "minimized"}, std::pair {SDL_EVENT_WINDOW_RESTORED, "restored"},
+						 std::pair {SDL_EVENT_WINDOW_ENTER_FULLSCREEN, "fullscreen"}, std::pair {SDL_EVENT_WINDOW_LEAVE_FULLSCREEN, "windowed"}}) {
 					if (event.type == type) {
 						std::fprintf(stderr, "window: %s\n", name);
 					}
@@ -607,9 +612,13 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 						if (!SDL_SetWindowFullscreen(window, !fullscreen)) {
 							std::fprintf(stderr, "SDL_SetWindowFullscreen: %s\n", SDL_GetError());
 						} else {
-							if (!SDL_SyncWindow(window)) std::fprintf(stderr, "SDL_SyncWindow: %s\n", SDL_GetError());
-							if (static const bool trace = std::getenv("BF2142_INPUT_TRACE") != nullptr; trace) std::printf("fullscreen-toggle requested=%d actual=%d\n",
-								!fullscreen, (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+							// Not waited for (SDL_SyncWindow, 0.7-0.8 s on macOS, a frame
+							// that drops the ticks past 10) and not drawn until done (the
+							// window's fullscreen or windowed event): the animation shows
+							// none of our frames, so acquiring one waits Metal's 1 s timeout.
+							fullscreenChangeUntil = SDL_GetTicksNS() + 3 * SDL_NS_PER_SECOND;
+							if (static const bool trace = std::getenv("BF2142_INPUT_TRACE") != nullptr; trace) std::printf("fullscreen-toggle requested=%d\n",
+								!fullscreen);
 							// The normal frame path also re-reads size and swapchain pixels;
 							// refresh menu coordinates for any remaining events this frame.
 							SDL_GetWindowSize(window, &windowWidth, &windowHeight);
@@ -1079,13 +1088,15 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 				camera.right() * ((key(SDL_SCANCODE_D) - key(SDL_SCANCODE_A)) * speed) +
 				render::Vec3f {0, (key(SDL_SCANCODE_E) - key(SDL_SCANCODE_Q)) * speed, 0};
 
-			// Not drawn while hidden or minimized (no screenshot due): Metal's
-			// next drawable then waits its 1 s timeout for frames never shown,
-			// and the tick clock drops the ticks past 10 (a host's joined
-			// players' moves pile up). The ticks go on; the loop sleeps to the
-			// next one. (Not SDL_WINDOW_OCCLUDED: after a hide and show it
-			// stays set, with no exposed event, on macOS with SDL 3.4.12.)
-			if ((SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) && shown.shot.empty()) {
+			// Not drawn while hidden or minimized, or in a fullscreen change (no
+			// screenshot due): Metal's next drawable then waits its 1 s timeout
+			// for frames never shown, and the tick clock drops the ticks past 10
+			// (a host's joined players' moves pile up). The ticks go on; the
+			// loop sleeps to the next one. (Not SDL_WINDOW_OCCLUDED: after a hide
+			// and show it stays set, with no exposed event, on macOS with SDL
+			// 3.4.12.)
+			if (((SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) || SDL_GetTicksNS() < fullscreenChangeUntil)
+				&& shown.shot.empty()) {
 				const double wait = std::clamp(ticks.nextTickTime() - seconds, 0.0, static_cast<double>(ticks.tickLength()));
 				SDL_DelayNS(static_cast<Uint64>(wait * 1e9));
 				stats.dropFrame(Stats::now());
