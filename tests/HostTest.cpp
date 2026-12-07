@@ -3411,6 +3411,10 @@ TEST(NetHost_JoinedAbilityBar)
 		copy.apply(none);
 		CHECK(!copy.controlState() && copy.lastRecordState() && copy.lastRecordState()->hasOwn
 			&& copy.lastRecordState()->own.flag168 && !copy.controlInLastBlock());
+		// The HUD keeps its bars through it (they blinked off with each such block).
+		game::GameWorld::AbilityBarInfo kept;
+		client.world().apply(none);
+		CHECK(!client.world().controlInLastBlock() && hud.abilityBar(kept) && kept.healFlag);
 	}
 	CHECK(bar.replenishingType == 0 && bar.active && bar.targets.size() == 1);
 	const float health = round.hitPoints(mine.soldier) / 100.0f;

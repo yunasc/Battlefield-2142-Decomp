@@ -312,6 +312,9 @@ public:
 	// Whether the last ghost block carried a record (the server sends one
 	// while we have a living soldier).
 	bool controlInLastBlock() const { return m_controlInLastBlock; }
+	// A record within the last half second (15 ticks): the server sends one only for a move
+	// taken since the last, so single blocks without it are normal and no loss of the soldier.
+	bool controlRecent() const { return m_hasControl && m_tick - m_controlTick <= 15; }
 	// Records received, and how many of them had a decoded state.
 	uint32_t controlRecords() const { return m_controlRecords; }
 	uint32_t controlStates() const { return m_controlStates; }

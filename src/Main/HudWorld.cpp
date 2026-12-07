@@ -28,6 +28,13 @@ float templateNumber(const world::ObjectTemplate* t, const char* key, float othe
 	return it != t->settings().end() ? static_cast<float>(std::atof(it->second.c_str())) : otherwise;
 }
 
+// Our record's state, kept over a block without one (the server sends a record only for a move taken
+// since the last): the bars would blink off with it.
+const net::ControlState* ownRecord(const net::RemoteWorld& world)
+{
+	return world.controlRecent() ? world.lastRecordState() : nullptr;
+}
+
 } // namespace
 
 int HudWorld::playerTeam() const
@@ -204,7 +211,7 @@ void RemoteHudWorld::fill(const net::RemotePlayer& p, PlayerInfo& out) const
 	// record.
 	uint16_t seatGhost = p.vehicleGhost;
 	uint16_t soldierGhost = p.soldierGhost;
-	if (p.local && m_world.hasControlObject() && m_world.controlInLastBlock()) {
+	if (p.local && m_world.controlRecent()) {
 		const net::ControlObjectRecord& control = m_world.controlObject();
 		seatGhost = control.vehicle ? control.ghost : 0;
 		if (!control.vehicle && !soldierGhost) {
@@ -242,11 +249,11 @@ void RemoteHudWorld::fill(const net::RemotePlayer& p, PlayerInfo& out) const
 			out.position = feet;
 			out.yaw = yaw;
 			out.aimPitch = pitch;
-		} else if (m_world.hasControlObject() && m_world.controlInLastBlock()) {
+		} else if (m_world.controlRecent()) {
 			const net::Vec3f at = m_world.controlPlace();
 			out.position = {at.x, at.y, at.z};
 		}
-		if (const net::ControlState* state = m_world.controlState(); state && state->hasOwn) {
+		if (const net::ControlState* state = ownRecord(m_world); state && state->hasOwn) {
 			out.manDown = state->own.manDown;
 		}
 	}
@@ -578,7 +585,7 @@ const world::Object* RemoteHudWorld::soldier() const
 	if (viewedPlayer >= 0) {
 		return playerInfo(viewedPlayer, me) && me.alive ? m_round.objects().find(me.soldier) : nullptr; // his soldier ghost
 	}
-	if (!playerInfo(localPlayer(), me) || !me.alive || !m_world.hasControlObject() || !m_world.controlInLastBlock()) {
+	if (!playerInfo(localPlayer(), me) || !me.alive || !m_world.controlRecent()) {
 		return nullptr;
 	}
 	return m_round.objects().find(me.soldier);
@@ -590,7 +597,7 @@ const world::Object* RemoteHudWorld::vehicle() const
 		PlayerInfo him;
 		return playerInfo(viewedPlayer, him) && him.alive && him.vehicle ? m_round.objects().find(him.vehicle) : nullptr; // his seat ghost's
 	}
-	if (!m_world.hasControlObject() || !m_world.controlInLastBlock() || !m_world.controlObject().vehicle) {
+	if (!m_world.controlRecent() || !m_world.controlObject().vehicle) {
 		return nullptr;
 	}
 	return m_round.objects().find(objectOf(m_world.controlObject().vehicle));
@@ -600,7 +607,7 @@ float RemoteHudWorld::health() const
 {
 	// Our player's own state (its soldier's hit points over maxHitPoints),
 	// else the soldier ghost's fraction.
-	if (const net::ControlState* state = m_world.controlState(); state && state->hasOwn && viewedPlayer < 0) {
+	if (const net::ControlState* state = ownRecord(m_world); state && state->hasOwn && viewedPlayer < 0) {
 		return std::clamp(state->own.health, 0.0f, 1.0f);
 	}
 	const net::RemotePlayer* me = m_world.player(localPlayer());
@@ -630,7 +637,7 @@ HudWorld::Weapon RemoteHudWorld::heldWeapon() const
 			// The server's PIFire group's active weapon: our own state's (its
 			// place in the seat's whole list, 0x005a98b0), a followed
 			// player's from his seat's ghost (its place in the group).
-			const net::ControlState* state = m_world.controlState();
+			const net::ControlState* state = ownRecord(m_world);
 			const int own = viewedPlayer < 0 && state && state->hasOwn ? state->own.weapons[0].index : -1;
 			const int active = viewedPlayer >= 0 ? viewedSeatWeapon(0) : -1;
 			if (own >= 0 && static_cast<size_t>(own) < seat.weapons.size()) {
@@ -675,7 +682,7 @@ HudWorld::Weapon RemoteHudWorld::heldWeapon() const
 		return w;
 	}
 	// The rounds and magazines of the active weapon group (PlayerOwnState).
-	if (const net::ControlState* state = m_world.controlState(); state && state->hasOwn && viewedPlayer < 0) {
+	if (const net::ControlState* state = ownRecord(m_world); state && state->hasOwn && viewedPlayer < 0) {
 		for (const auto& g : state->own.weapons) {
 			if (g.active && g.ammo >= 0) {
 				w.rounds = g.ammo;
@@ -805,7 +812,7 @@ bool RemoteHudWorld::abilityBar(game::GameWorld::AbilityBarInfo& out) const
 	}
 	out = {};
 	out.alive = me.alive && !me.manDown; // slots 0x74 and 0x114
-	const net::ControlState* state = m_world.controlState();
+	const net::ControlState* state = ownRecord(m_world);
 	if (state && state->hasOwn) {
 		out.healFlag = state->own.flag168;
 		out.repairFlag = state->own.flag169;
@@ -867,7 +874,7 @@ HudWorld::Weapon RemoteHudWorld::seatGroupWeapon(int group) const
 {
 	Weapon w;
 	PlayerInfo me;
-	const net::ControlState* state = m_world.controlState();
+	const net::ControlState* state = ownRecord(m_world);
 	const bool viewed = viewedPlayer >= 0;
 	if (group < 0 || group > 2 || !playerInfo(localPlayer(), me) || !me.alive || !me.vehicle || me.seat < 0
 		|| (!viewed && (!state || !state->hasOwn))) {
