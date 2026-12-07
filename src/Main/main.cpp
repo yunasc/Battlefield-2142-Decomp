@@ -12097,11 +12097,9 @@ int runGame(Options& options, Session& session)
 			hudManager.set("MembersShow", membersShown ? 1 : 0);
 			// Zoomed in, the weapon's zoomed HUD (weaponHud.altGuiIndex: the
 			// scopes' dots and reticles).
-			const world::Object* zoomedHeld = !followHudShown ? round.objects().find(round.playerWeaponObject()) : nullptr;
-			const world::ObjectTemplate* zoomedGun = zoomedHeld ? zoomedHeld->objectTemplate()
-				: followHudShown                                ? hudShown.heldWeapon().weapon // a followed player's
-																: nullptr;
-			if (hudCamera.zoomed() && !(followHudShown ? hudShown.vehicle() : round.playerVehicle())) {
+			// The shown world's: a joined client's round holds no player of ours.
+			const world::ObjectTemplate* zoomedGun = hudShown.heldWeapon().weapon;
+			if (hudCamera.zoomed() && !hudShown.vehicle()) {
 				if (zoomedGun) {
 					const auto& settings = zoomedGun->settings();
 					const auto alt = settings.find("weaponHud.altGuiIndex");
