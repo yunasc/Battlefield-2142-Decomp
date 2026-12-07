@@ -724,6 +724,35 @@ void PlayerCamera::stepViews(float seconds)
 		// A joined game's views stay the first person and the chase; a
 		// spectator flies the free camera (following another needs the
 		// ghosts' players, which the remote view doesn't take).
+		if (!spectator && m_players) {
+			// Our own death, as the local round's: the death camera on the object we controlled
+			// (the exe's PlayerDead handler runs on the client too: 0x004b6630 case 10 -> 0x004cd390).
+			game::GameWorld::PlayerInfo own;
+			if (m_players->playerInfo(m_players->localPlayer(), own)) {
+				if (own.alive) {
+					m_lastControlObject = own.vehicle ? own.vehicle : own.soldier;
+					m_spectating = Spectating::None;
+				} else if (m_lastControlObject) {
+					const world::Object* o = m_round.objects().find(m_lastControlObject);
+					if (m_spectating != Spectating::Death) {
+						const float yaw = own.yaw * kDegrees, pitch = own.aimPitch * kDegrees;
+						const Vec3 at = o ? Vec3 {o->position().x, o->position().y, o->position().z} : own.position;
+						deathStart(m_death, at, {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)},
+							radiusOf(m_round, m_lastControlObject));
+						m_spectating = Spectating::Death;
+					}
+					Vec3 body;
+					if (o) {
+						body = {o->position().x, o->position().y, o->position().z};
+					}
+					m_external = death(m_death, o ? &body : nullptr, nullptr, seconds, ground());
+					m_lastLook = m_external;
+					m_externalFov = m_baseFov;
+					m_hasExternal = true;
+					return;
+				}
+			}
+		}
 		Remote r;
 		if (spectator && !(m_remote(r) && r.alive) && m_spectating == Spectating::Follow && m_players) {
 			// Following another player: his ghost's place and look, as the
