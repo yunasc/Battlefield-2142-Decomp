@@ -7505,12 +7505,11 @@ std::array<int, 4> GameWorld::chooseBotUnlocks(int id, const std::function<bool(
 		}
 		return list;
 	};
-	// 0x100efce0: the humans' owned masks for kits of this unlockIndex. Every
-	// human owns every unlock here (allUnlocked), so the masks are those of
-	// the humans' recorded unlocks (the owned and chosen lists: a profile's
-	// stats record, a client's masks), not that flag: the bots keep what
-	// they took before every unlock was owned, rather than all taking
-	// level 4.
+	// 0x100efce0: the humans' owned masks for kits of this unlockIndex. A
+	// human owning every unlock (allUnlocked: every human here) owns every
+	// level, as with the BF2142Unlocker server Project Remaster ships for
+	// offline play, so the bots take level 4; otherwise the recorded
+	// unlocks (the owned and chosen lists) make the mask.
 	const int unlockIndex = integer(*kit, "unlockIndex", 0);
 	std::array<unsigned, 4> best {0, 0, 0, 0};
 	for (const auto& owned : m_players) {
@@ -7523,7 +7522,8 @@ std::array<int, 4> GameWorld::chooseBotUnlocks(int id, const std::function<bool(
 				continue;
 			}
 			for (const world::ObjectTemplate* c : containersOf(*t)) {
-				const bool has = std::find(owned->owned.begin(), owned->owned.end(), c->name()) != owned->owned.end()
+				const bool has = owned->allUnlocked
+					|| std::find(owned->owned.begin(), owned->owned.end(), c->name()) != owned->owned.end()
 					|| std::find(owned->unlocked.begin(), owned->unlocked.end(), c->name()) != owned->unlocked.end();
 				const int level = integer(*c, "unlockLevel", -1);
 				const int b = branchOf(*c);

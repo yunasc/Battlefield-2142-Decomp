@@ -7866,8 +7866,8 @@ TEST(Bots_UnlocksTakeAPrimaryFromItsOwnPool)
 		add("Light2", "UB_First", 2, "unl_har_rifle");
 		add("Medic0", "UB_Second", 0, "unl_smoke");
 	});
-	// A human owning Light0 and Light1 (mask 3): UB_First level 4, so Light0
-	// to Light2 are offered; UB_Second level 1 (Medic0).
+	// A human (owning every unlock: Light0..2 mask 7): UB_First level 4, so
+	// Light0 to Light2 are offered; UB_Second level 2 (Medic0, the only one).
 	const int human = field.world->addPlayer("Human", 1, false);
 	field.world->setOwnedUnlocks(human, {"Light0", "Light1"});
 	CHECK(field.world->spawnSoldier(human));

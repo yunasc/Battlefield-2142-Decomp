@@ -16565,10 +16565,13 @@ the pause's stamp.
   (0x100f04a0): floor(U × 4), the four kits alike. Its unlocks
   (0x100efce0): for each of four unlock values, the most any human alive
   holds for that kit (the player's vt+0x98 of the kit and its vt+0x68(i),
-  i = 0..3), + 1, at most 4; with no humans 1 each. (Here, where every
-  human owns every unlock, the masks are those of a human's recorded
-  unlocks, a profile's or a client's selection, not of that ownership,
-  which would give every bot 4: `GameWorld::chooseBotUnlocks`.) The value compared is
+  i = 0..3), + 1, at most 4; with no humans 1 each. (Here every human
+  owns every unlock, so his masks hold every level of the kit and the
+  bots take 4, as in retail Project Remaster, whose bundled
+  BF2142Unlocker server gives the offline player every unlock: the AV
+  kit's anti-air launchers are offered from UB_Second level 3, which the
+  recorded unlocks of a new profile never reached:
+  `GameWorld::chooseBotUnlocks`.) The value compared is
   the human's owned mask for the branch (the adaptor's slot 38 → player
   slot 0x2ac, `0x005977e0`: the bits of the levels owned for the kit's
   unlockIndex, `+0x2c4`), so a human owning levels 0 and 1 (3) gives the

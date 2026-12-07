@@ -8574,15 +8574,17 @@ TEST(GameWorld_BotUnlocks)
 	// An item without an aiTemplate leaves its container out (0x008a57b0).
 	range.templates.create("GenericFireArm", "eu_ar_rifle")->settings()["aiTemplate"] = "eu_ar_rifle";
 	const auto antiAir = [](const std::string& ai) { return ai == "eu_aa"; };
-	// A human of the other team owning Light0 and Light1 (mask 3) and
-	// Medic0 (mask 1): the bot's levels are 4, 2, 1, 1.
+	// A human of the other team owns every unlock (every human does), each
+	// level of each branch (Light0..3 mask 15, Medic0..1 mask 3, Player0 and
+	// SquadLeader0 mask 1), whatever his recorded list: the bot's levels are
+	// 4, 4, 2, 2, so the anti-air Medic1 is offered (kept aside: no air).
 	const int human = range.world->addPlayer("Human", 1, false);
-	range.world->setOwnedUnlocks(human, {"UnlockPac_AssaultLight0", "UnlockPac_AssaultLight1", "UnlockPac_AssaultMedic0"});
+	range.world->setOwnedUnlocks(human, {"UnlockPac_AssaultLight0"});
 	CHECK(range.world->spawnSoldier(human));
 	const int bot = range.world->addPlayer("Bot", 2, true);
 	range.world->setKit(bot, "EU_Assault", "us_light_soldier");
 	const std::array<int, 4> levels = range.world->chooseBotUnlocks(bot, antiAir);
-	CHECK(levels[0] == 4 && levels[1] == 2 && levels[2] == 1 && levels[3] == 1);
+	CHECK(levels[0] == 4 && levels[1] == 4 && levels[2] == 2 && levels[3] == 2);
 	std::vector<std::string> chosen = range.world->unlocksOf(bot);
 	const std::vector<std::string> owned = range.world->unlocksOf(bot, true);
 	std::fprintf(stderr, "  levels %d %d %d %d; chosen %s, %s\n", levels[0], levels[1], levels[2], levels[3],
