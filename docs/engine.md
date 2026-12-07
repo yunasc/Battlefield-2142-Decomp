@@ -7048,6 +7048,22 @@ server is `src/Net/GameServer` (the protocol) and `src/Main/HostedGame`
   loss, not delay. A client tick makes its move whether a packet goes or
   not (`0x00590c00` → `0x004b2750`), so a packet held for the window
   (`0x006aa140`) loses none.
+- **Departure from retail: the move cushion** (`kMoveCushion` in
+  `src/Main/HostedGame.cpp`). Retail never shortens the move list, so the
+  moves that pile up in a hitch (a host frame over 10 ticks, a client
+  stalled and catching up) stay waiting for good: about 1 s more delay
+  after a 1 s host freeze, but a cushion that later hitches eat into
+  before the host starves. Our host folds the backlog past 6 waiting moves
+  (`net::drainBacklog`: two moves with the same keys become one, the looks
+  summed, a move a tick), so the delay a hitch adds goes back to at most
+  about 0.2 s. The cost: a hitch longer than the moves left starves the
+  host, which steps the last move again, look included (`0x004ac6ca`), and
+  the client's look snaps by those ticks on the next record, as retail's
+  does past its own cushion. At 3 kept (6 December) every later hitch
+  snapped; 6 absorbs a second stall under 0.2 s (5 ticks)
+  (`NetHost_MoveCushionAbsorbsASecondShortStall`). Setting it to
+  `std::numeric_limits<size_t>::max()` never folds: exactly retail. It is
+  host-side only, with nothing on the wire changed.
 - **Every group of every ghost** goes out, not only the root's: a
   RotationalBundle's angles (the turrets' yaw and pitch, the steering, the
   rotors, as the round poses the part), a Spring's offset (the wheels'

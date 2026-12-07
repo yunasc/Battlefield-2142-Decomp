@@ -4608,6 +4608,103 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 	CHECK(std::abs(hostTurn - turn) < 0.01f && std::abs(hostPitch - lastPitch) < 0.01f && std::abs(hostPitch - 75) < 0.01f);
 }
 
+// A joined client's stalls (its process stopped, then its ticks caught up
+// in a burst): the host starves through the first, and the burst left past
+// kMoveCushion (6, 0.2 s) is drained, the 6 kept as a cushion. A second stall
+// of 5 ticks then starves no tick and the turning client's prediction isn't
+// corrected: with 3 kept (cfa254a) it starved 3 ticks, the host repeated the
+// last move's turn (0x004ac6ca) and the record snapped the look by them.
+TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Joiner";
+	client.sendOnTicks = true;
+	client.world().setGhostTemplates([&range](uint32_t id) {
+		const dice::hfe::world::ObjectTemplate* t = range.templates.findById(id);
+		return t ? net::ghostTemplateFrom(range.templates, *t) : net::GhostTemplateNode {};
+	});
+	host::SoldierPrediction prediction(round);
+	client.onMoveSent = [&prediction](const net::PlayerMove& move) { prediction.step(move); };
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	bool stepped = false, measuring = false;
+	int starved = 0;
+	float worstError = 0;
+	hosted.onMoveStepped = [&](int, int32_t, const dice::hfe::game::SoldierInput&) { stepped = true; };
+	uint32_t records = 0;
+	dice::hfe::game::SoldierInput input;
+	const auto clientTick = [&] {
+		client.setInput(net::playerInputFrom(input));
+		client.update();
+		const net::RemoteWorld& world = client.world();
+		const net::ControlState* state = world.controlRecords() != records ? world.controlState() : nullptr;
+		records = world.controlRecords();
+		if (state && !state->groups.empty() && state->groups.front().kind == net::NetworkableKind::Soldier) {
+			if (!prediction.active()) {
+				prediction.start(range.templates.find("us_light_soldier"), world.controlObject().lastMove, state->groups.front(),
+					world.controlObject().position);
+			} else {
+				prediction.reconcile(world.controlObject().lastMove, state->groups.front(), world.controlObject().position);
+				const host::SoldierPrediction::Stats& e = prediction.stats();
+				if (measuring && e.lastErrorKnown) {
+					worstError = std::max({worstError, std::fabs(e.lastErrorYaw), std::fabs(e.lastErrorTwist)});
+				}
+			}
+		}
+		client.simulatedTick();
+	};
+	const auto hostTick = [&] {
+		stepped = false;
+		hosted.tick();
+		round.tick(1.0f / 30);
+		starved += measuring && !stepped;
+	};
+	const auto step = [&] {
+		clientTick();
+		hostTick();
+	};
+	// The client stopped for `ticks`, then making them all at once.
+	const auto stall = [&](int ticks) {
+		for (int i = 0; i < ticks; ++i) {
+			hostTick();
+		}
+		for (int i = 0; i < ticks; ++i) {
+			clientTick();
+		}
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int id = client.world().localPlayer();
+	CHECK(round.spawnSoldier(id));
+	CHECK(pumpUntil(step, [&] { return prediction.active(); }));
+	input.turn = 2; // turning all along: every move foldable, so the drain reaches what it keeps
+	for (int i = 0; i < 30; ++i) {
+		step();
+	}
+	stall(9); // 0.3 s
+	for (int i = 0; i < 60; ++i) {
+		step();
+	}
+	measuring = true;
+	stall(5); // under 0.2 s
+	for (int i = 0; i < 30; ++i) {
+		step();
+	}
+	if (starved || worstError > 0.05f) {
+		std::printf("second stall: host starved %d ticks, worst look correction %f degrees\n", starved, worstError);
+	}
+	CHECK(starved == 0 && worstError < 0.05f);
+}
+
 // The shipped sniper rifles' scopes fine-tune (zoom.useZoomFineTuning): the
 // press knows levels 0 and 1 (0x005da670), on the host and the bots as on
 // the camera, all through game::zoomSettingsOf. The soldier's camera's field

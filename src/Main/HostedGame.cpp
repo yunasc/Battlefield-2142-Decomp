@@ -35,7 +35,21 @@ namespace {
 
 constexpr float kDegreesPerMouseLookUnit = 5.0f; // 0x0058a6d0's turn per PIMouseLook unit
 constexpr float kTickSeconds = 1.0f / 30;
-constexpr size_t kMovesKept = 3; // a joined player's moves waiting before the oldest is folded (100 ms)
+// A deliberate departure from retail: the moves a joined player may have
+// waiting before the host folds its backlog (net::drainBacklog), 6 (0.2 s).
+// - Retail steps one move a tick and never folds: the list has no limit,
+//   and with none waiting the last move is stepped again (0x004ac6ca). A
+//   backlog left by a hitch (a host frame over 10 ticks, a client stalled
+//   and catching up) stays for good: about 1 s more delay after a 1 s
+//   host freeze, but it is a cushion that later hitches eat into.
+// - Here the backlog past this many is folded a move a tick, so the delay
+//   a hitch adds goes back down to at most about 0.2 s.
+// - The tradeoff: a hitch longer than the cushion starves the host, which
+//   repeats the last move, look included, and the client's look snaps on
+//   the next record. At 3 (cfa254a) every later hitch did: one 24 degree
+//   snap became five. 6 absorbs a second stall under 0.2 s (5 ticks).
+// std::numeric_limits<size_t>::max() never folds: exactly retail.
+constexpr size_t kMoveCushion = 6;
 // The ghost block's header (0x00582cd0 reserves 0x2a bits: present, the
 // tick, the count, the record bit).
 constexpr size_t kGhostHeaderBits = 42;
@@ -2228,13 +2242,12 @@ void HostedGame::applyMoves()
 		// The soldier scales the raw look the move carries by the zoom's (0x0058ac51 calls 0x00586420):
 		// the last tick's stepZoom (the order against the firearm's zoom in 0x0058a6d0 is a guess).
 		client.moveState.lookScale = client.moveState.seated ? 1.0f : seat.lookScale;
-		// Not the original's (one move a tick, the list unbounded): past
-		// kMovesKept waiting, two moves with the same keys are folded into
-		// one (net::drainBacklog: no press or choice lost, a tick of movement
-		// is), so a backlog drains a move a tick. Otherwise every tick the
-		// host can't step (a frame over 10 ticks drops the rest, TickTimer)
-		// delays the player's input for good.
-		if (net::drainBacklog(client.moves, kMovesKept)) {
+		// Not the original's (one move a tick, the list unbounded; see
+		// kMoveCushion): past kMoveCushion waiting, two moves with the same
+		// keys are folded into one (net::drainBacklog: no press or choice
+		// lost, a tick of movement is), so a backlog drains a move a tick
+		// down to the cushion.
+		if (net::drainBacklog(client.moves, kMoveCushion)) {
 			++client.movesFolded;
 		}
 		if (!client.moves.empty()) {
