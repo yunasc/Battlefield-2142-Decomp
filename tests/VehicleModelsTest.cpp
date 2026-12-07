@@ -11717,7 +11717,9 @@ TEST(Vehicles_ParachuteLandsOnTheWater)
 // The Titan's wreck (0x00652380): frames through gpm_ti's 25 s before the
 // round's end, the armour explosions (addArmorEffect -1 .. -36) and the core
 // explosion's flash (-38 %) over the hull. Bots running in gpm_ti: 1 % a
-// second (0x00652380's x 3 is the single-player and co-op modes' alone).
+// second (0x00652380's x 3 is the single-player and co-op modes' alone), so
+// the core goes at ~38 s, after sgl_endGame's 25 s: no flash before the
+// round's end, then one more shot at 40 s for the flash.
 TEST(Titan_WreckSequencePixelsOptIn)
 {
 	const char* output = std::getenv("BF2142_RENDER_TEST_DIR");
@@ -11807,7 +11809,7 @@ TEST(Titan_WreckSequencePixelsOptIn)
 					std::snprintf(label, sizeof label, "v%04d", tick);
 					shoot(label);
 				}
-				CHECK(flashed);
+				CHECK(!flashed);
 				gpu->releaseTarget(target);
 				continue;
 			}
@@ -11815,7 +11817,10 @@ TEST(Titan_WreckSequencePixelsOptIn)
 			const int pac = round.addPlayer("Pac", 1, true);
 			round.applyDamage(eu, 1e7f, pac);
 			float elapsed = 0;
-			for (float t : {0.5f, 2.0f, 5.0f, 9.0f, 12.0f, 13.0f, 14.0f, 18.0f, 24.0f}) {
+			for (float t : {0.5f, 2.0f, 5.0f, 9.0f, 12.0f, 13.0f, 14.0f, 18.0f, 24.0f, 40.0f}) {
+				if (t == 40.0f) {
+					CHECK(!flashed); // the round ends at 25 s, the core at ~38 s
+				}
 				level.run(t - elapsed);
 				sinceShot = t - elapsed;
 				elapsed = t;
