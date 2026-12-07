@@ -169,6 +169,8 @@ struct ViewerOptions {
 	// Esc toggles it through onEscape instead of quitting.
 	std::function<bool()> menuActive;
 	std::function<void()> onEscape;
+	// A hosted game: a frame waits for the screen off the tick clock (DrawableProbe.h).
+	std::function<bool()> hosting;
 	// The mouse while playing (ControlSettings): how fast it turns (1 as
 	// the game's default) and whether up looks down. Asked as it moves.
 	std::function<float()> mouseScale;

@@ -2,6 +2,7 @@
 #include "MouseCapture.h"
 #include "MissileViewSmoothing.h"
 #include "DisplayModes.h"
+#include "DrawableProbe.h"
 
 #include "Render/FrameStats.h"
 #include "Render/GpuContext.h"
@@ -544,6 +545,8 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 		using Stats = render::FrameStats;
 		Stats& stats = Stats::get();
 		Uint64 fullscreenChangeUntil = 0; // a fullscreen change asked for and not yet done (SDL_GetTicksNS, a 3 s cap)
+		DrawableProbe drawable(window);
+		Uint64 noDrawableSince = 0; // the first frame skipped for the screen (SDL_GetTicksNS)
 		while (running) {
 			const uint64_t eventsStart = stats.enabled() ? Stats::now() : 0;
 			const bool wanted = options.wantsPointer && options.wantsPointer();
@@ -1101,6 +1104,21 @@ int interactive(const render::LevelSources& sources, const ViewerOptions& option
 				SDL_DelayNS(static_cast<Uint64>(wait * 1e9));
 				stats.dropFrame(Stats::now());
 				continue;
+			}
+			// A host draws only once a drawable is free (covered, another
+			// Space, starting up: Metal's wait is up to 1 s), waited for up to
+			// the next tick; till then the frame is skipped and the ticks go on.
+			if (options.hosting && options.hosting()) {
+				const double wait = std::clamp(ticks.nextTickTime() - seconds, 0.0, static_cast<double>(ticks.tickLength()));
+				if (!drawable.ready(wait)) {
+					noDrawableSince = noDrawableSince ? noDrawableSince : SDL_GetTicksNS();
+					stats.dropFrame(Stats::now());
+					continue;
+				}
+				if (noDrawableSince && SDL_GetTicksNS() - noDrawableSince > 100'000'000) {
+					std::fprintf(stderr, "screen: no drawable for %.0f ms; the ticks went on\n", (SDL_GetTicksNS() - noDrawableSince) / 1e6);
+				}
+				noDrawableSince = 0;
 			}
 			SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu->device());
 			SDL_GPUTexture* swapchain = nullptr;

@@ -12308,6 +12308,7 @@ int runGame(Options& options, Session& session)
 		ViewerOptions viewer;
 		viewer.screenshot = options.screenshot;
 		viewer.camera = options.camera;
+		viewer.hosting = [&session] { return session.hosted != nullptr; };
 		if (hudWidescreen) {
 			viewer.windowSize = [&](int width, int height) {
 				const hud::WidescreenLayout layout = hud::widescreenLayout(width, height);
