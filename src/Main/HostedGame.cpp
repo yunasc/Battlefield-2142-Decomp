@@ -2225,6 +2225,9 @@ void HostedGame::applyMoves()
 		game::GameWorld::PlayerInfo seat;
 		client.moveState.seated = m_round->playerInfo(client.player, seat) && seat.vehicle != 0;
 		client.moveState.stance.prone = seat.pose == game::SoldierPose::Prone; // the pose the last tick gave
+		// The soldier scales the raw look the move carries by the zoom's (0x0058ac51 calls 0x00586420):
+		// the last tick's stepZoom (the order against the firearm's zoom in 0x0058a6d0 is a guess).
+		client.moveState.lookScale = client.moveState.seated ? 1.0f : seat.lookScale;
 		// Not the original's (one move a tick, the list unbounded): past
 		// kMovesKept waiting, two moves with the same keys are folded into
 		// one (net::drainBacklog: no press or choice lost, a tick of movement
@@ -2704,8 +2707,8 @@ void HostedGame::trackPlayers()
 // A joined player's zoom on the server: every player's firearm polls
 // PIAltFire (0x005c58a0), its press zooms (0x005c50e0 -> 0x005da670 ->
 // 0x005da3f0), and the zoom level sets the deviation's devModZoom
-// (0x005de350) and the zoomed speed, as for the bots (BotManager::stepZoom).
-// The client's moves already carry the zoom-scaled look.
+// (0x005de350) and the zoomed speed, as for the bots (BotManager::stepZoom),
+// and the scale of the raw look the client's moves carry (applyMoves).
 void HostedGame::stepZoom(Client& client, const game::GameWorld::PlayerInfo& self, bool altFire)
 {
 	std::string weapon;

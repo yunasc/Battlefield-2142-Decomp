@@ -47,6 +47,58 @@ bool sameBits(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, size
 
 } // namespace
 
+// Scoped in, the gun sway's nudge went on the look after the zoom's look scale
+// (0.106 on a sniper), under the 0.01 a move's look holds; the rest stayed in
+// the pending look (GameClient::m_look), which the sway's test (|look| <
+// |nudge|, 0x005e0da0) read as the mouse's, and the sway stopped. On the raw
+// look the server's soldier scales (net::swayInput, 0x0058ac51) the sent look
+// sways on, as much as the same sway unquantised.
+TEST(NetGame_ScopedSwayReachesTheSentLook)
+{
+	const auto fresh = [] {
+		dice::hfe::game::GunSway s;
+		s.present = s.useZoom = true; // as_sni
+		s.pitch.steps = 40;
+		s.pitch.factor = 3;
+		s.pitch.max = 7;
+		s.pitch.smoothFactor = 0.005f;
+		s.pitch.smoothMax = 0.5f;
+		s.pitch.smoothThreshold = 2.4f;
+		return s;
+	};
+	dice::hfe::game::GunSway client = fresh(), host = fresh();
+	dice::hfe::game::Random clientRandom, hostRandom;
+	float pending = 0, sent = 0, unquantised = 0;
+	for (int tick = 0; tick < 150; ++tick) {
+		net::PlayerInput input;
+		input.set(net::kPIMouseLookY, pending); // no mouse: what the last moves left
+		net::swayInput(client, clientRandom, input, true, false);
+		pending = input.get(net::kPIMouseLookY);
+		const net::PlayerMove move = input.toMove(tick);
+		pending -= move.axis(net::kPIMouseLookY);
+		sent += move.axis(net::kPIMouseLookY);
+		float x = 0, y = 0;
+		host.update(1.0f / 30.0f, true, false, false, x, y, [&hostRandom] { return std::max(hostRandom.unit(), 1e-7f); });
+		unquantised += y;
+	}
+	if (std::fabs(sent - unquantised) >= 0.011f) {
+		std::printf("sway sent %.4f, unquantised %.4f\n", sent, unquantised);
+	}
+	CHECK(std::fabs(unquantised) > 0.01f);
+	CHECK(std::fabs(sent - unquantised) < 0.011f); // under one quantum
+}
+
+// The view's look, zoomed, goes out raw: the zoom's look scale taken out again,
+// as the server's soldier puts it in (0x0058ac51).
+TEST(NetGame_ZoomedLookIsSentRaw)
+{
+	dice::hfe::game::SoldierInput in;
+	in.turn = 5 * 0.25f;
+	in.aimPitch = -2 * 5 * 0.25f;
+	const net::PlayerInput out = net::playerInputFrom(in, 0, 0.25f);
+	CHECK(std::fabs(out.get(net::kPIMouseLookX) - 1.0f) < 1e-6f && std::fabs(out.get(net::kPIMouseLookY) - 2.0f) < 1e-6f);
+}
+
 TEST(NetGame_InputBlockLayout)
 {
 	net::PlayerInput input;

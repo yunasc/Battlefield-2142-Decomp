@@ -127,6 +127,7 @@ void SoldierPrediction::tick(const net::PlayerMove& move, float kickPitch, float
 	if (!m_input.seated) {
 		m_input.pitch += kickPitch;
 	}
+	m_input.lookScale = m_control.lookScale(); // the server's soldier scales the raw look (0x0058ac51)
 	game::SoldierInput input = net::soldierInputFromMove(move, m_input);
 	if (!m_input.seated) {
 		input.turn += kickTurn;
@@ -171,6 +172,7 @@ SoldierPrediction::Feel SoldierPrediction::step(const net::PlayerMove& move, flo
 		tick(move, kickPitch, kickTurn);
 		++m_stats.steps;
 	} else {
+		m_input.lookScale = m_control.lookScale();
 		net::soldierInputFromMove(move, m_input); // the keys held, as the server's
 		kickPitch = kickTurn = 0;
 	}

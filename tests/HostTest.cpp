@@ -4691,6 +4691,9 @@ TEST(Host_ShippedScopesFineTuneAndTheSoldierCameraFov)
 // alternate fire presses zoom in and out, as the client's camera does
 // (fine tuning: levels 0 and 1), and the look's scale, the crouched zoomed
 // speed's, is the factor over the soldier's camera's field of view, not 1.1.
+// Zoomed, the moves' raw look turns the soldier by that scale (0x0058ac51
+// calls 0x00586420), as much as the host's own player's look the window has
+// scaled, and our prediction, zoomed alike, turns the same (no correction).
 TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 {
 	HostRange range;
@@ -4725,11 +4728,36 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 	net::GameClientOptions options;
 	options.playerName = "Joiner";
 	client.sendOnTicks = true;
+	client.world().setGhostTemplates([&range](uint32_t id) {
+		const dice::hfe::world::ObjectTemplate* t = range.templates.findById(id);
+		return t ? net::ghostTemplateFrom(range.templates, *t) : net::GhostTemplateNode {};
+	});
 	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	host::SoldierPrediction prediction(round);
+	uint32_t records = 0;
+	bool looking = false;
+	float worstError = 0;
 	dice::hfe::game::SoldierInput input;
 	const auto step = [&] {
 		client.setInput(net::playerInputFrom(input));
 		client.update();
+		const net::RemoteWorld& world = client.world();
+		const net::ControlState* state = world.controlRecords() != records ? world.controlState() : nullptr;
+		records = world.controlRecords();
+		if (state && !state->groups.empty() && state->groups.front().kind == net::NetworkableKind::Soldier) {
+			if (!prediction.active()) {
+				prediction.start(range.templates.find("us_light_soldier"), world.controlObject().lastMove, state->groups.front(),
+					world.controlObject().position);
+			} else {
+				prediction.reconcile(world.controlObject().lastMove, state->groups.front(), world.controlObject().position);
+				const host::SoldierPrediction::Stats& e = prediction.stats();
+				// The turn's (the record's aim pitch is a move off ours as the look starts
+				// and stops, zoomed or not: not this test's).
+				if (looking && e.lastErrorKnown) {
+					worstError = std::max({worstError, std::fabs(e.lastErrorYaw), std::fabs(e.lastErrorTwist)});
+				}
+			}
+		}
 		client.simulatedTick();
 		hosted.tick();
 		round.tick(1.0f / 30);
@@ -4740,6 +4768,10 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 	CHECK(round.spawnSoldier(id));
 	dice::hfe::game::GameWorld::PlayerInfo info;
 	const auto infoNow = [&] { return round.playerInfo(id, info) ? info : dice::hfe::game::GameWorld::PlayerInfo {}; };
+	client.onMoveSent = [&](const net::PlayerMove& move) {
+		prediction.setZoomed(infoNow().zoomLevel > 0, infoNow().lookScale); // the camera's, as the host's
+		prediction.step(move);
+	};
 	CHECK(pumpUntil(step, [&] { return infoNow().alive; }));
 	input.selectItem = 1; // the rifle in hand (the 1 key)
 	CHECK(pumpUntil(step, [&] { return infoNow().inHandSlot == 1; }));
@@ -4769,6 +4801,36 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 	CHECK(levels == (std::vector<int> {1, 0}));
 	CHECK(std::abs(scaleIn - 0.312f / 1.22f) < 1e-4f);
 	CHECK(std::abs(infoNow().lookScale - 1.0f) < 1e-6f);
+
+	input.altFire = true;
+	CHECK(pumpUntil(step, [&] { return infoNow().zoomLevel == 1; }, 2000));
+	input.altFire = false;
+	for (int i = 0; i < 10; ++i) {
+		step();
+	}
+	const float scale = infoNow().lookScale;
+	const float yaw0 = infoNow().yaw, pitch0 = infoNow().aimPitch, predictedYaw0 = prediction.lookYaw();
+	looking = true;
+	input.turn = 2; // 0.4 PIMouseLookX a move, raw
+	input.aimPitch = 1; // -0.2 PIMouseLookY a move (playerInputFrom's change from 0)
+	for (int i = 0; i < 10; ++i) {
+		step();
+	}
+	input.turn = input.aimPitch = 0;
+	for (int i = 0; i < 15; ++i) {
+		step();
+	}
+	const float turned = std::remainder(infoNow().yaw - yaw0, 360.0f), pitched = infoNow().aimPitch - pitch0;
+	const float predictedTurn = std::remainder(prediction.lookYaw() - predictedYaw0, 360.0f);
+	const float want = 10 * 2 * scale, wantPitch = 10 * 1 * scale;
+	if (std::fabs(turned - want) > 0.05f || std::fabs(pitched - wantPitch) > 0.05f || std::fabs(predictedTurn - want) > 0.05f
+		|| worstError > 0.05f) {
+		std::printf("zoomed look: server turned %f pitched %f, predicted %f (want %f, %f at scale %f), worst correction %f\n",
+			turned, pitched, predictedTurn, want, wantPitch, scale, worstError);
+	}
+	CHECK(scale < 0.5f);
+	CHECK(std::fabs(turned - want) < 0.05f && std::fabs(pitched - wantPitch) < 0.05f); // the local player's turn
+	CHECK(std::fabs(predictedTurn - want) < 0.05f && worstError < 0.05f);
 }
 
 // The client's replay after a record (SoldierPrediction::reconcile): each

@@ -8,11 +8,13 @@
 // Y invert (0x006802c0). The server's soldier turns 5 degrees per
 // PIMouseLook unit and tick (0x0058a6d0: *0x00a68e4c and *0x00a68f24 are
 // both 5.0), so the local turn and the change of pitch are sent in those
-// units; up is negative.
+// units; up is negative. The zoom's look scale isn't in them: the server's
+// soldier applies it (0x0058ac51 calls 0x00586420, after the x5).
 #pragma once
 
 #include "Game/SoldierControl.h"
 #include "Game/StanceKeys.h"
+#include "Game/Weapons.h"
 #include "Net/GameProtocol.h"
 
 #include <algorithm>
@@ -24,15 +26,18 @@ namespace dice::hfe::net {
 constexpr float kDegreesPerMouseLookUnit = 5.0f;
 
 // `previousAimPitch`: the aim pitch the last move carried (degrees).
-inline PlayerInput playerInputFrom(const game::SoldierInput& in, float previousAimPitch = 0)
+// `lookScale`: the zoom's look scale the view's turn and pitch were taken
+// with (PlayerCamera::mouseScale), taken out again: the move carries the raw look.
+inline PlayerInput playerInputFrom(const game::SoldierInput& in, float previousAimPitch = 0, float lookScale = 1)
 {
+	lookScale = lookScale > 0 ? lookScale : 1.0f;
 	PlayerInput out;
 	out.set(kPIThrottle, in.throttle);
 	out.set(kPIYaw, in.strafe); // on foot PIYaw strafes
 	out.set(kPIPitch, in.pitchAxis); // a driver's keys and sticks (the mouse's go as PIMouseLook)
 	out.set(kPIRoll, in.rollAxis);
-	out.set(kPIMouseLookX, in.turn / kDegreesPerMouseLookUnit);
-	out.set(kPIMouseLookY, -(in.aimPitch - previousAimPitch) / kDegreesPerMouseLookUnit);
+	out.set(kPIMouseLookX, in.turn / kDegreesPerMouseLookUnit / lookScale);
+	out.set(kPIMouseLookY, -(in.aimPitch - previousAimPitch) / kDegreesPerMouseLookUnit / lookScale);
 	out.set(kPISprint, in.sprint ? 1.0f : 0.0f);
 	// The raw keys, as retail sends them: the server toggles prone from the lie key (0x005889d0).
 	out.set(kPICrouch, in.pose == game::SoldierPose::Crouch ? 1.0f : 0.0f);
@@ -60,10 +65,25 @@ inline PlayerInput playerInputFrom(const game::SoldierInput& in, float previousA
 // The pitch a joined client's view looks at on foot (degrees, up
 // positive): the predicted soldier's (the server's +0x270 with our moves
 // on top), and the PIMouseLookY not yet in a move (`pendingY`, units: down
-// positive), held to the soldier's limit as 0x005890a0 clamps it.
-inline float predictedViewPitch(float soldierPitch, float pendingY)
+// positive, raw: times the zoom's `lookScale` as the soldier will take it),
+// held to the soldier's limit as 0x005890a0 clamps it.
+inline float predictedViewPitch(float soldierPitch, float pendingY, float lookScale = 1)
 {
-	return std::clamp(soldierPitch - pendingY * kDegreesPerMouseLookUnit, -game::kSoldierLookPitchLimit, game::kSoldierLookPitchLimit);
+	return std::clamp(soldierPitch - pendingY * kDegreesPerMouseLookUnit * lookScale, -game::kSoldierLookPitchLimit,
+		game::kSoldierLookPitchLimit);
+}
+
+// A joined client's gun sway on the look a move is to carry (0x00590c00 sways
+// the input, 0x005945b0 -> 0x005e0da0, before 0x00583b50 packs the move): on
+// the raw look, which the server's soldier then scales by the zoom
+// (0x0058ac51), so a scoped nudge isn't scaled under a move's 0.01 quantum.
+inline void swayInput(game::GunSway& sway, game::Random& random, PlayerInput& input, bool zoomed, bool stabilizer)
+{
+	float x = input.get(kPIMouseLookX), y = input.get(kPIMouseLookY);
+	sway.update(1.0f / 30.0f, zoomed, input.get(kPISprint) > 0, stabilizer, x, y,
+		[&random] { return std::max(random.unit(), 1e-7f); });
+	input.set(kPIMouseLookX, x);
+	input.set(kPIMouseLookY, y);
 }
 
 // What one move asks of a soldier, as the server takes it: 0x005838d0
@@ -85,6 +105,10 @@ struct MoveInputState {
 	// The stance keys' state (StanceKeys.h): the caller sets `stance.prone` to the soldier's
 	// last pose before each move, as a refused press is spent.
 	ProneToggle stance;
+	// The zoom's look scale (set by the caller like `seated`): the soldier's
+	// input handler multiplies the look's degrees by it (0x0058ac51 calls
+	// 0x00586420: the player's FOV over its camera's, times mouseSpeedMod).
+	float lookScale = 1;
 };
 inline game::SoldierInput soldierInputFromMove(const PlayerMove& move, MoveInputState& state)
 {
@@ -93,7 +117,7 @@ inline game::SoldierInput soldierInputFromMove(const PlayerMove& move, MoveInput
 	input.strafe = move.axis(kPIYaw);
 	input.pitchAxis = move.axis(kPIPitch);
 	input.rollAxis = move.axis(kPIRoll);
-	input.turn = move.axis(kPIMouseLookX) * kDegreesPerMouseLookUnit;
+	input.turn = move.axis(kPIMouseLookX) * kDegreesPerMouseLookUnit * state.lookScale;
 	// On foot the soldier's +-85 (game::kSoldierLookPitchLimit, 0x005890a0
 	// clamping the pitch +0x270 the input handling 0x0058a6d0 adds the
 	// PIMouseLookY change to), so looking past the top or bottom isn't kept
@@ -105,7 +129,7 @@ inline game::SoldierInput soldierInputFromMove(const PlayerMove& move, MoveInput
 	// driving: +-1000 rad, about +-57000 degrees) is the same sum. Whatever
 	// aims along it bounds it first (game::soldierLookPitch).
 	const float limit = state.seated ? 57000.0f : game::kSoldierLookPitchLimit;
-	state.pitch = std::clamp(state.pitch - move.axis(kPIMouseLookY) * kDegreesPerMouseLookUnit, -limit, limit);
+	state.pitch = std::clamp(state.pitch - move.axis(kPIMouseLookY) * kDegreesPerMouseLookUnit * state.lookScale, -limit, limit);
 	input.aimPitch = state.pitch;
 	input.sprint = move.trigger(kPISprint);
 	input.fire = move.trigger(kPIFire);

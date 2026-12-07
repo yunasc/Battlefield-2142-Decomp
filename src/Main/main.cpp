@@ -7953,12 +7953,13 @@ int runGame(Options& options, Session& session)
 				const host::SoldierPrediction::Feel feel = prediction.step(move, kickPitch, kickTurn);
 				carPrediction.step(move);
 				remoteDeviation.inputs.stance.prone = feel.prone;
+				remoteDeviation.inputs.lookScale = prediction.control().lookScale(); // as the server's stepWeaponFeel reads it
 				const game::SoldierInput in = net::soldierInputFromMove(move, remoteDeviation.inputs);
 				ownMoves.reloadPresses += in.reload && !ownMoves.reload;
 				ownMoves.fire = in.fire;
 				ownMoves.reload = in.reload;
 				ownMoves.known = true;
-				ownMoves.sentPitch -= move.axis(net::kPIMouseLookY) * net::kDegreesPerMouseLookUnit;
+				ownMoves.sentPitch -= move.axis(net::kPIMouseLookY) * net::kDegreesPerMouseLookUnit * prediction.control().lookScale();
 				const world::ObjectTemplate* weapon = g_remoteHud && prediction.active() ? g_remoteHud->heldWeapon().weapon : nullptr;
 				if (weapon != remoteDeviation.weapon) {
 					remoteDeviation.weapon = weapon;
@@ -8017,8 +8018,8 @@ int runGame(Options& options, Session& session)
 		// before the move is packed (0x00590c00 -> player slot 0x3c, 0x005945b0: the
 		// held firearm's DefaultGunSwayComp, 0x005e0da0), so the server gets the
 		// swayed look (it sways only its own player). On foot only, as
-		// GameWorld::stepWeaponFeel; the nudge in the look units we send (scaled by
-		// the zoom's mouse scale, as the server's soldier takes them).
+		// GameWorld::stepWeaponFeel; the nudge on the raw look we send, which the
+		// server's soldier scales by the zoom (net::swayInput).
 		struct OwnSway {
 			const world::ObjectTemplate* weapon = nullptr;
 			game::GunSway sway;
@@ -8045,13 +8046,7 @@ int runGame(Options& options, Session& session)
 						stabilizer |= it != t->settings().end() && std::atoi(it->second.c_str()) != 0;
 					}
 				}
-				const float scale = playerCamera.mouseScale() > 0 ? playerCamera.mouseScale() : 1.0f;
-				float x = input.get(net::kPIMouseLookX) / scale, y = input.get(net::kPIMouseLookY) / scale;
-				const float x0 = x, y0 = y;
-				ownSway.sway.update(1.0f / 30.0f, playerCamera.zoomLevel() > 0, input.get(net::kPISprint) > 0, stabilizer, x, y,
-					[&ownSway] { return std::max(ownSway.random.unit(), 1e-7f); });
-				input.set(net::kPIMouseLookX, input.get(net::kPIMouseLookX) + (x - x0) * scale);
-				input.set(net::kPIMouseLookY, input.get(net::kPIMouseLookY) + (y - y0) * scale);
+				net::swayInput(ownSway.sway, ownSway.random, input, playerCamera.zoomLevel() > 0, stabilizer);
 				// The view takes the sway, its pitch and turn, through the prediction, which
 				// steps this move as sent (onMoveSent; followPredictedLook).
 			};
@@ -8074,14 +8069,16 @@ int runGame(Options& options, Session& session)
 		// the server hasn't answered carry our own kick and gun sway
 		// (onMoveSent, beforeMove), so the view climbs and sways at once,
 		// and the records' pitch, the server's kicks in it, replaces them.
-		const auto followPredictedLook = [&session, &prediction, &remoteLook] {
+		const auto followPredictedLook = [&session, &prediction, &remoteLook, &playerCamera] {
 			if (!session.client || !prediction.active() || !session.client->world().hasControlObject()
 				|| session.client->world().controlObject().vehicle != 0) {
 				return false;
 			}
-			const float pending = session.client->pendingLook(0) * net::kDegreesPerMouseLookUnit;
+			// The look not yet sent is raw: the zoom's scale, as its move will be stepped with (onMoveSent).
+			const float scale = playerCamera.mouseScale();
+			const float pending = session.client->pendingLook(0) * net::kDegreesPerMouseLookUnit * scale;
 			remoteLook.yaw = std::remainder(prediction.lookYaw() + pending, 360.0f);
-			remoteLook.pitch = net::predictedViewPitch(prediction.aimPitch(), session.client->pendingLook(1));
+			remoteLook.pitch = net::predictedViewPitch(prediction.aimPitch(), session.client->pendingLook(1), scale);
 			remoteLook.started = true;
 			return true;
 		};
@@ -8617,6 +8614,7 @@ int runGame(Options& options, Session& session)
 				}
 				remoteLook.yaw = std::remainder(remoteLook.yaw + act.turn, 360.0f); // the camera's, as the window's mouse turns it
 				remoteLook.pitch = act.aimPitch;
+				const float actScale = playerCamera.mouseScale(); // the server's soldier scales the look we send
 				playerCamera.setAltFire(act.altFire);
 				remoteLook.fire = act.fire;
 				remoteLook.stance = act.pose == game::SoldierPose::Prone ? 2 : act.pose == game::SoldierPose::Crouch ? 1 : 0;
@@ -8634,7 +8632,7 @@ int runGame(Options& options, Session& session)
 					}
 				}
 				act.lieKey = wantProne != actProne;
-				client.setInput(net::playerInputFrom(act, remoteActionsPitch));
+				client.setInput(net::playerInputFrom(act, remoteActionsPitch, actScale));
 				remoteActionsPitch = act.aimPitch;
 			}
 			client.update();
@@ -12548,6 +12546,9 @@ int runGame(Options& options, Session& session)
 				}
 				commanderKeyWas = raw.commanderScreen;
 				ViewerOptions::PlayerInput in = raw;
+				// The zoom's look scale the window turned this input with (Viewer's mouseScale),
+				// before this input's alternate fire changes it: the move carries the raw look.
+				const float zoomScale = playerCamera.mouseScale();
 				itemListInput(in); // the HUD's pass first (0x00755d50)
 				// The look as we turn it (the server's angles lag behind).
 				remoteLook.yaw = std::remainder(remoteLook.yaw + in.turnDegrees, 360.0f);
@@ -12617,7 +12618,7 @@ int runGame(Options& options, Session& session)
 					g_footItemKey = in.item;
 				}
 				g_remoteItemHeld = in.item > 0;
-				session.client->setInput(net::playerInputFrom(input, lastAimPitch));
+				session.client->setInput(net::playerInputFrom(input, lastAimPitch, zoomScale));
 				lastAimPitch = input.aimPitch;
 			};
 			viewer.wantsPointer = [&session, &commanderScreen] {
