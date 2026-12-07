@@ -4848,10 +4848,8 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 			} else {
 				prediction.reconcile(world.controlObject().lastMove, state->groups.front(), world.controlObject().position);
 				const host::SoldierPrediction::Stats& e = prediction.stats();
-				// The turn's (the record's aim pitch is a move off ours as the look starts
-				// and stops, zoomed or not: not this test's).
 				if (looking && e.lastErrorKnown) {
-					worstError = std::max({worstError, std::fabs(e.lastErrorYaw), std::fabs(e.lastErrorTwist)});
+					worstError = std::max({worstError, std::fabs(e.lastErrorYaw), std::fabs(e.lastErrorTwist), std::fabs(e.lastErrorPitch)});
 				}
 			}
 		}
@@ -4928,6 +4926,91 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 	CHECK(scale < 0.5f);
 	CHECK(std::fabs(turned - want) < 0.05f && std::fabs(pitched - wantPitch) < 0.05f); // the local player's turn
 	CHECK(std::fabs(predictedTurn - want) < 0.05f && worstError < 0.05f);
+}
+
+// The record's aim pitch is the soldier's after the record's move: retail's
+// writer takes the soldier's +0x270 (0x005fc4e0), which only the input step
+// sets (0x0058ad35), never the move the host has taken for the next tick
+// (HostedGame::applyMoves runs before the records go). A look's pitch
+// starting and stopping, unzoomed, then corrects the prediction by nothing.
+TEST(NetHost_RecordAimPitchIsItsMoves)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Joiner";
+	client.sendOnTicks = true;
+	client.world().setGhostTemplates([&range](uint32_t id) {
+		const dice::hfe::world::ObjectTemplate* t = range.templates.findById(id);
+		return t ? net::ghostTemplateFrom(range.templates, *t) : net::GhostTemplateNode {};
+	});
+	host::SoldierPrediction prediction(round);
+	client.onMoveSent = [&prediction](const net::PlayerMove& move) { prediction.step(move); };
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	uint32_t records = 0, compared = 0;
+	bool looking = false;
+	float worstPitch = 0;
+	dice::hfe::game::SoldierInput input;
+	const auto step = [&] {
+		client.setInput(net::playerInputFrom(input));
+		client.update();
+		const net::RemoteWorld& world = client.world();
+		const net::ControlState* state = world.controlRecords() != records ? world.controlState() : nullptr;
+		records = world.controlRecords();
+		if (state && !state->groups.empty() && state->groups.front().kind == net::NetworkableKind::Soldier) {
+			if (!prediction.active()) {
+				prediction.start(range.templates.find("us_light_soldier"), world.controlObject().lastMove, state->groups.front(),
+					world.controlObject().position);
+			} else {
+				prediction.reconcile(world.controlObject().lastMove, state->groups.front(), world.controlObject().position);
+				const host::SoldierPrediction::Stats& e = prediction.stats();
+				if (looking && e.lastErrorKnown) {
+					worstPitch = std::max(worstPitch, std::fabs(e.lastErrorPitch));
+					++compared;
+				}
+			}
+		}
+		client.simulatedTick();
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int id = client.world().localPlayer();
+	CHECK(round.spawnSoldier(id));
+	CHECK(pumpUntil(step, [&] { return prediction.active(); }));
+	for (int i = 0; i < 10; ++i) {
+		step();
+	}
+	dice::hfe::game::GameWorld::PlayerInfo info;
+	CHECK(round.playerInfo(id, info));
+	const float pitch0 = info.aimPitch;
+	looking = true;
+	for (const float rate : {1.0f, -2.0f}) { // up 10 degrees, then down 20: starting and stopping each
+		input.aimPitch = rate; // playerInputFrom's change from 0: `rate` degrees a move
+		for (int i = 0; i < 10; ++i) {
+			step();
+		}
+		input.aimPitch = 0;
+		for (int i = 0; i < 10; ++i) {
+			step();
+		}
+	}
+	CHECK(round.playerInfo(id, info));
+	if (worstPitch > 0.01f || std::fabs(info.aimPitch - pitch0 + 10) > 0.05f) {
+		std::printf("record pitch: worst correction %f degrees over %u records, server pitched %f (want -10)\n", worstPitch,
+			compared, info.aimPitch - pitch0);
+	}
+	CHECK(compared > 20 && std::fabs(info.aimPitch - pitch0 + 10) < 0.05f);
+	CHECK(worstPitch < 0.01f);
 }
 
 // The client's replay after a record (SoldierPrediction::reconcile): each

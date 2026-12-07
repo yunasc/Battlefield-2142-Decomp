@@ -2226,6 +2226,7 @@ void HostedGame::applyMoves()
 		}
 		// The move the round stepped last tick is the record's from now on.
 		client.stepped = client.stepping;
+		client.steppedAimPitch = m_round->aimPitchOf(client.player); // before this tick's move is set
 		client.ticksSinceFirstMove += client.firstMoveIndex >= 0;
 		// The server's player step (0x004ac660 from 0x004ad5c0, each tick
 		// for each player not an AI): the move list's first move is taken
@@ -2780,6 +2781,15 @@ net::NetworkableState HostedGame::soldierState(uint32_t soldier, const world::Ob
 	}
 	s.yaw = known ? info.yaw : object ? object->rotation().x : 0;
 	s.aimPitch = known ? info.aimPitch : 0;
+	// A joined player's aim as the move stepped last tick left it, the record's
+	// move: retail's writer takes the soldier's +0x270 (0x005fc4e0), which only
+	// the input step sets (0x0058ad35), not the next move's input that
+	// applyMoves has already given the round (a move late as a look starts or stops).
+	for (const auto& [id, c] : m_clients) {
+		if (known && c.player == player) {
+			s.aimPitch = c.steppedAimPitch;
+		}
+	}
 	s.velocity = known ? net::Vec3f {info.velocity.x, info.velocity.y, info.velocity.z} : net::Vec3f {};
 	const float maximum = settingFloat(t, "armor.maxHitPoints", 100);
 	// GameWorld keeps no hit points for a soldier not hurt yet whose

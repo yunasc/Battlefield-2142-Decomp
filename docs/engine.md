@@ -7064,6 +7064,13 @@ server is `src/Net/GameServer` (the protocol) and `src/Main/HostedGame`
   (`NetHost_MoveCushionAbsorbsASecondShortStall`). Setting it to
   `std::numeric_limits<size_t>::max()` never folds: exactly retail. It is
   host-side only, with nothing on the wire changed.
+- **The record's aim** is the soldier's after the record's move: retail's
+  writer takes `+0x270` (`0x005fc4e0`), which only the input step sets
+  (`0x0058ad35`). The host gives the round the next move's input before the
+  records go (`HostedGame::applyMoves`), so it keeps each joined player's
+  aim from before that (`steppedAimPitch`). It sent the next move's, which
+  corrected the client by a move's pitch each time a look started or
+  stopped (`NetHost_RecordAimPitchIsItsMoves`).
 - **Every group of every ghost** goes out, not only the root's: a
   RotationalBundle's angles (the turrets' yaw and pitch, the steering, the
   rotors, as the round poses the part), a Spring's offset (the wheels'

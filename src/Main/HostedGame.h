@@ -405,6 +405,7 @@ private:
 		net::MoveInputState moveState;           // the aim and the keys held
 		int32_t stepping = -1;                   // the move the round steps this tick
 		int32_t stepped = -1;                    // the last move the round has stepped (the record's)
+		float steppedAimPitch = 0;               // the aim (+0x270) that move left, the record's (soldierState)
 		int32_t recordMove = -1;                 // the last record's move (+0x20e8, 0x00582cd0)
 		net::PlayerMove lastMove;                // the last move taken (0x004ac370: +0x14), all zero before any
 		int dryTicks = 0;                        // ticks in a row it was taken again (+0x30, at most 30)
