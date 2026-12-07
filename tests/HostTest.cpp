@@ -4644,6 +4644,7 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 	uint32_t records = 0;
 	dice::hfe::game::SoldierInput input;
 	const auto clientTick = [&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the host's packets in (see hostTick)
 		client.setInput(net::playerInputFrom(input));
 		client.update();
 		const net::RemoteWorld& world = client.world();
@@ -4656,14 +4657,20 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 			} else {
 				prediction.reconcile(world.controlObject().lastMove, state->groups.front(), world.controlObject().position);
 				const host::SoldierPrediction::Stats& e = prediction.stats();
+				// The look's (yaw and twist summed, as the view takes them): a folded
+				// pair's two turns in one tick can split them differently, the look the same.
 				if (measuring && e.lastErrorKnown) {
-					worstError = std::max({worstError, std::fabs(e.lastErrorYaw), std::fabs(e.lastErrorTwist)});
+					worstError = std::max(worstError, std::fabs(e.lastErrorYaw + e.lastErrorTwist));
 				}
 			}
 		}
 		client.simulatedTick();
 	};
 	const auto hostTick = [&] {
+		// Every move sent is in the host's socket (loopback) by its tick: the queue
+		// is then the same each run, not a move short or (caught up) over the
+		// cushion and folding as the second stall begins.
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		stepped = false;
 		hosted.tick();
 		round.tick(1.0f / 30);
@@ -4836,6 +4843,7 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 	float worstError = 0;
 	dice::hfe::game::SoldierInput input;
 	const auto step = [&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // as NetHost_RecordAimPitchIsItsMoves
 		client.setInput(net::playerInputFrom(input));
 		client.update();
 		const net::RemoteWorld& world = client.world();
@@ -4854,6 +4862,7 @@ TEST(NetHost_JoinedScopeFineTunesOverTheSoldierCamera)
 			}
 		}
 		client.simulatedTick();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		hosted.tick();
 		round.tick(1.0f / 30);
 	};
@@ -4960,7 +4969,11 @@ TEST(NetHost_RecordAimPitchIsItsMoves)
 	bool looking = false;
 	float worstPitch = 0;
 	dice::hfe::game::SoldierInput input;
+	// A millisecond before each side reads its socket (loopback): the host's last
+	// packet in for the client's update (two in one update reconcile once, fewer
+	// records compared) and the client's move in for the host's tick.
 	const auto step = [&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		client.setInput(net::playerInputFrom(input));
 		client.update();
 		const net::RemoteWorld& world = client.world();
@@ -4980,6 +4993,7 @@ TEST(NetHost_RecordAimPitchIsItsMoves)
 			}
 		}
 		client.simulatedTick();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		hosted.tick();
 		round.tick(1.0f / 30);
 	};
@@ -4989,6 +5003,12 @@ TEST(NetHost_RecordAimPitchIsItsMoves)
 	CHECK(pumpUntil(step, [&] { return prediction.active(); }));
 	for (int i = 0; i < 10; ++i) {
 		step();
+	}
+	// Three moves ahead of the host (under kMoveCushion, none folded): a move whose
+	// loopback packet isn't in the host's socket by its tick then doesn't starve it
+	// (its repeat of the last move's look would correct the client by a move's pitch).
+	for (int i = 0; i < 3; ++i) {
+		client.simulatedTick();
 	}
 	dice::hfe::game::GameWorld::PlayerInfo info;
 	CHECK(round.playerInfo(id, info));
