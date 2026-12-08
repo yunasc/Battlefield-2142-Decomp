@@ -2663,11 +2663,11 @@ std::vector<physics::Vec3> BotManager::groundWay(const physics::Vec3& from, cons
 		}
 		return true;
 	};
-	// The standing vehicles a soldier on foot turns away from (avoidReach), but not one `to` is by (a
-	// vehicle to enter or repair).
+	// The standing vehicles a soldier on foot turns away from (groundReach: at rest on the ground), but
+	// not one `to` is by (a vehicle to enter or repair).
 	std::vector<std::pair<physics::Vec3, float>> standing;
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
-		const float reach = avoidReach(v);
+		const float reach = groundReach(v);
 		if (reach > 0 && horizontal(v.position - to) >= reach) {
 			standing.push_back({v.position, reach});
 		}
@@ -2755,6 +2755,18 @@ std::vector<physics::Vec3> BotManager::groundWay(const physics::Vec3& from, cons
 	return way;
 }
 
+std::vector<std::array<int64_t, 3>> BotManager::groundStanding() const
+{
+	const auto cell = [](float v) { return static_cast<int64_t>(std::floor(v / 4)); };
+	std::vector<std::array<int64_t, 3>> standing;
+	for (const GameWorld::VehicleInfo& v : m_vehicles) {
+		if (groundReach(v) > 0) {
+			standing.push_back({v.object, cell(v.position.x), cell(v.position.z)});
+		}
+	}
+	return standing;
+}
+
 bool BotManager::groundWalk(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& to, physics::Vec3& meshTo,
 	physics::Vec3& point)
 {
@@ -2815,12 +2827,7 @@ bool BotManager::groundWalk(Bot& bot, const GameWorld::PlayerInfo& self, const p
 		// After a search found nothing the next is made on the other grid (offset), then back.
 		const bool offset = bot.groundFailures % 2 == 1;
 		const GroundKey key {cell(self.position.x), cell(self.position.z), cell(to.x), cell(to.z), goalOn, offset};
-		std::vector<std::array<int64_t, 3>> standing;
-		for (const GameWorld::VehicleInfo& v : m_vehicles) {
-			if (avoidReach(v) > 0) {
-				standing.push_back({v.object, cell(v.position.x), cell(v.position.z)});
-			}
-		}
+		std::vector<std::array<int64_t, 3>> standing = groundStanding();
 		if (standing != m_groundStanding) {
 			m_groundWays.clear();
 			m_groundStanding = std::move(standing);

@@ -6748,6 +6748,22 @@ float BotManager::avoidReach(const GameWorld::VehicleInfo& v) const
 	return std::max(radius, std::min(10.0f, radius + 4));
 }
 
+float BotManager::groundReach(const GameWorld::VehicleInfo& v) const
+{
+	const float reach = avoidReach(v);
+	if (reach <= 0 || physics::lengthSquared(v.velocity) >= 1) {
+		return 0;
+	}
+	// Its box's bottom (the hull as it stands, near enough for one on its wheels or its side).
+	const physics::Vec3 bottom = v.position + physics::Vec3 {0, std::min(0.0f, v.boxMin.y), 0};
+	if (bottom.y - m_world.terrainHeight(bottom.x, bottom.z) <= kGroundStandHeight) {
+		return reach;
+	}
+	// On a deck, a roof or a bridge: something under it within that height.
+	const physics::Vec3 up {0, 0.5f, 0}, down {0, kGroundStandHeight, 0};
+	return m_world.lineOfSight(bottom + up, bottom - down, v.object) ? 0.0f : reach;
+}
+
 float BotManager::avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float weight)
 {
 	if (self.vehicle) {

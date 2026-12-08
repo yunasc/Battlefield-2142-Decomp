@@ -1696,6 +1696,11 @@ private:
 	// How near a soldier on foot avoids a standing vehicle (avoidUrgency: a wreck, one shut down, or
 	// one below 30 %); 0 for one that moves.
 	float avoidReach(const GameWorld::VehicleInfo& v) const;
+	// The ground grid's avoidReach (groundWay, groundWalk; not retail's): only for a vehicle at rest (under
+	// 1 m/s) on the ground or on what it stands on (within kGroundStandHeight under it), not a damaged
+	// aircraft in flight, whose reach would cost the cells under it and drop the kept ways as it moves.
+	static constexpr float kGroundStandHeight = 4;
+	float groundReach(const GameWorld::VehicleInfo& v) const;
 	// The squad coordination factor (AIDLL 0x10089aa0): whether this bot should
 	// take the task (Medic 1, Repair 2, Ammo 4) on a target.
 	float coordination(const GameWorld::PlayerInfo& self, int type, int64_t target, int targetPlayer,
@@ -1797,7 +1802,7 @@ private:
 		physics::Vec3& point);
 	// The grid's way (4 m cells, A*): steps no obstacle crosses at a soldier's knee and chest, not up a
 	// slope over 40 degrees or into water; to within 5 m of `to`, or (`toMesh`) to the first cell on
-	// the infantry mesh. A cell within avoidReach of a standing vehicle (one `to` isn't within) costs
+	// the infantry mesh. A cell within groundReach of a standing vehicle (one `to` isn't within) costs
 	// kGroundAvoidCost more: avoidUrgency would turn the bot away there, and back on the way it would
 	// walk in again (Cerbere_Landing 32: four PAC bots went to and fro by a FAV left at 29 % on the
 	// mesh's edge for the last 30 s). Empty for none within its search. A search checks at most kGroundNewSteps steps
@@ -1821,7 +1826,9 @@ private:
 		}
 	};
 	std::map<GroundKey, std::vector<physics::Vec3>> m_groundWays;
-	// The standing vehicles (avoidReach) as of the kept ways, by object and 4 m cell: one stopped,
+	// The standing vehicles (groundReach) now, by object and 4 m cell.
+	std::vector<std::array<int64_t, 3>> groundStanding() const;
+	// The standing vehicles (groundReach) as of the kept ways, by object and 4 m cell: one stopped,
 	// wrecked or moved since drops them, as they may lead through its reach.
 	std::vector<std::array<int64_t, 3>> m_groundStanding;
 	// groundWay's step checks by the step's cell (the world's 4 m grid) and direction, kept a minute.
