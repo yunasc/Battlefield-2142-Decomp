@@ -14,6 +14,7 @@
 #include "Main/DeploymentTeam.h"
 #include "Main/SpawnGroupMarkers.h"
 #include "Main/HudMenusComm.h"
+#include "Main/HudAlerts.h"
 #include "Main/HudMenusVehicles.h"
 #include "Main/PlayerCamera.h"
 #include "Net/RemoteInput.h"
@@ -6042,7 +6043,11 @@ TEST(GameWorld_WeaponLock)
 	enemy->setTeam(1);
 	range.world->tick(1 / 30.0f);
 	game::GameWorld::WeaponLockInfo lock = range.world->weaponLock(range.world->localPlayer());
-	CHECK(lock.target == enemy->id() && lock.state == 1 && lock.maxDistance == 450);
+	CHECK(lock.target == enemy->id() && lock.state == 1 && lock.maxDistance == 450 && lock.targetType == 2);
+	// Tracking already warns the target (the launcher's first warning, before any shot).
+	const auto warned = menu::WarningHud::seekersOn(*range.world, enemy);
+	CHECK(warned.size() == 1 && warned[0].targetType == 2 && !warned[0].chasing);
+	CHECK(menu::WarningHud::seekersOn(*range.world, nullptr).empty());
 	for (int i = 0; i < 46; ++i) {
 		range.world->tick(1 / 30.0f);
 	}
@@ -6060,6 +6065,7 @@ TEST(GameWorld_WeaponLock)
 	}
 	lock = range.world->weaponLock(range.world->localPlayer());
 	CHECK(lock.target == 0 && lock.state == 0);
+	CHECK(menu::WarningHud::seekersOn(*range.world, enemy).empty());
 }
 
 // A soldier's lock-on shot says "missile_away" once (0x005e1ee0): the local

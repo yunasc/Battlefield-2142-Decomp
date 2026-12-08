@@ -12421,11 +12421,14 @@ active node to):
   second), `WarningIconShow` comes on with the type's icon in
   `WarningIconPath` (`HudElementsActionIcons.con`), and the projectile
   joins a set (`+0x2c0`); when the last one lets go (id -1) the sound
-  stops and the icon goes. bf2142 makes the events each frame from the
-  projectiles locked on the player's vehicle (`GameWorld::projectiles`,
-  `lockedOn`): the first warning while a seeker has locked but is still in
-  its tracking delay, the second once it chases; only the motion mines
-  (TTMagnet) lock on vehicles in the game so far. The tones go to the
+  stops and the icon goes. bf2142 makes the events each frame: the first
+  warning for each enemy player whose weapon lock is tracking or locked
+  on the player's vehicle (`GameWorld::weaponLock`, its `targetType` the
+  sought TargetType), and for each projectile locked on it
+  (`GameWorld::projectiles`, `lockedOn`) the first while it is in its
+  tracking delay, the second once it chases (that split is the
+  rewrite's: whether `0x005ebd10`'s state makes retail rounds start on
+  the second, which would silence the motion mines' first tone, is open). The tones go to the
   sound layer by name (`HUD_MotionMine_Warning`, `HUD_Laser_Track_Warning`).
   The senders (through the game's slot 0x9c, `0x004b14c0`: to each
   player of the target's PlayerControlObject, as local event 2/0x2f, or
@@ -12435,10 +12438,13 @@ active node to):
   payload's third byte 1, so the second warning) and a firearm-side target
   component (`0x005f5df0`, from `0x005f63e0` when the occupants or the
   lock change, server only, game slot 0x144: the third byte its `+0x30`,
-  0 the first warning). The rewrite's split (first while a seeker is in
-  its tracking delay, second once it chases) is still its own: the
-  launcher-side lock of `0x005f5df0` isn't mapped to the rewrite's
-  weapon locks.
+  0 the first warning). The launcher's message is gated by its target
+  template's `+0x55`, which the template's constructor sets to 1
+  (`0x005f6310`) and nothing else writes: every lock-on weapon warns its
+  target from the moment it starts tracking it (`setTarget(c, 0)` from
+  `0x005e1d87`) and again at the lock (`setTarget(c, 1)` from
+  `0x005e1e52`). Not done: the network event to a joined client, and
+  whether the shooter's death sends the end.
 - **Help pop-ups.** The HelpHud component (class id `0xc4fa`, 15
   properties from `0x0055b355`: `helpStringKey`/`helpSoundKey`, their
   `alt`, `lowArmor` and `lowAmmo` pairs, `closeToHelp{String,Sound}Key

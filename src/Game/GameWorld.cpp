@@ -6980,7 +6980,7 @@ GameWorld::WeaponLockInfo GameWorld::weaponLock(int id) const
 	if (!player || !player->alive) {
 		return {};
 	}
-	return {player->lock.target, player->lock.state, player->lock.maxDistance};
+	return {player->lock.target, player->lock.state, player->lock.maxDistance, player->lock.targetType};
 }
 
 // The target objects a template's tree carries (its own targetType or a
@@ -7184,6 +7184,7 @@ void GameWorld::stepWeaponLock(Player& player, float seconds)
 			seekRange = number(*r, "seek.maxDistLock", seekRange);
 		}
 	}
+	lock.targetType = wanted;
 	const float maxDistance = number(*weapon, "target.maxDistance", 0);
 	lock.maxDistance = maxDistance;
 	const float range = maxDistance > 0 ? std::min(maxDistance, seekRange) : seekRange;

@@ -1263,6 +1263,7 @@ public:
 		uint32_t target = 0;
 		int state = 0;
 		float maxDistance = 0; // target.maxDistance of the weapon (0: no lock-on weapon)
+		int targetType = 0;    // the TargetType sought (its round's seek.targetType)
 	};
 	WeaponLockInfo weaponLock(int player) const;
 	// The lock-on feedback (the target component's update 0x005e1b30 and
@@ -4300,6 +4301,7 @@ private:
 			int64_t losingSince = -1; // locked, another candidate since this tick
 			float maxDistance = 0;
 			int system = 0;        // target.targetSystem: 1 TSHeatSeeking, 2 TSLaserGuided
+			int targetType = 0;    // the TargetType sought (its round's seek.targetType)
 			double chosenAt = 0;   // the component's +0x4c: when the target was taken
 			bool announce = false; // +0x44: locked, "target_aquired" not said yet
 			std::string weapon;    // the weapon looked at (in hand, or the seat's active gun)

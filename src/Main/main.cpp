@@ -11683,23 +11683,9 @@ int runGame(Options& options, Session& session)
 				combatAreaLayer.update(files, combatAreas, known ? me.team : 0, category, hudManager);
 			}
 			{
-				// The vehicle's warnings: the seekers locked on it (their
-				// seek's target type; chasing once past the tracking delay).
-				std::vector<dice::hfe::menu::WarningHud::Seeker> seekers;
 				const world::Object* vehicle = round.playerVehicle();
-				const auto& flying = round.projectiles();
-				for (size_t i = 0; vehicle && i < flying.size(); ++i) {
-					const game::Projectile& p = flying[i];
-					if (!p.alive || !p.settings || p.lockedOn != vehicle->id()) {
-						continue;
-					}
-					using Seek = game::ProjectileSettings::Seek;
-					const int type = p.settings->seek == Seek::Magnet ? 3 : p.settings->seek == Seek::Aim ? 4
-						: p.settings->seek == Seek::Beacon ? 5
-						: p.settings->seek == Seek::Closest && p.settings->seekTargetType >= 0 ? p.settings->seekTargetType : 2;
-					seekers.push_back({static_cast<uint32_t>(i + 1), type, p.followFrom >= 0 && p.age >= p.followFrom});
-				}
-				warningHud.update(hudManager, vehicle ? vehicle->objectTemplate() : nullptr, seekers);
+				warningHud.update(hudManager, vehicle ? vehicle->objectTemplate() : nullptr,
+					dice::hfe::menu::WarningHud::seekersOn(round, vehicle));
 				// The help pop-ups: the vehicle or the weapon taken, low
 				// armour, the objects with closeTo help within reach (looked
 				// for twice a second).
