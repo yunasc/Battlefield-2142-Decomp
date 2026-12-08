@@ -7048,22 +7048,36 @@ server is `src/Net/GameServer` (the protocol) and `src/Main/HostedGame`
   loss, not delay. A client tick makes its move whether a packet goes or
   not (`0x00590c00` → `0x004b2750`), so a packet held for the window
   (`0x006aa140`) loses none.
-- **Departure from retail: the move cushion** (`kMoveCushion` in
-  `src/Main/HostedGame.cpp`). Retail never shortens the move list, so the
-  moves that pile up in a hitch (a host frame over 10 ticks, a client
-  stalled and catching up) stay waiting for good: about 1 s more delay
-  after a 1 s host freeze, but a cushion that later hitches eat into
-  before the host starves. Our host folds the backlog past 6 waiting moves
-  (`net::drainBacklog`: two moves with the same keys become one, the looks
-  summed, a move a tick), so the delay a hitch adds goes back to at most
-  about 0.2 s. The cost: a hitch longer than the moves left starves the
-  host, which steps the last move again, look included (`0x004ac6ca`), and
-  the client's look snaps by those ticks on the next record, as retail's
-  does past its own cushion. At 3 kept (6 December) every later hitch
-  snapped; 6 absorbs a second stall under 0.2 s (5 ticks)
-  (`NetHost_MoveCushionAbsorbsASecondShortStall`). Setting it to
-  `std::numeric_limits<size_t>::max()` never folds: exactly retail. It is
-  host-side only, with nothing on the wire changed.
+- **Departure from retail: the move cushion** (`kMoveCushion`,
+  `kMovesStanding`, `kMovesWaitingMost` in `src/Main/HostedGame.cpp`).
+  Retail never shortens the move list, so the moves that pile up in a
+  hitch (a host frame over 10 ticks, a client stalled and catching up) stay
+  waiting for good: about 1 s more delay after a 1 s host freeze, but a
+  cushion that later hitches eat into before the host starves. Our host
+  folds a burst past 6 waiting moves at once (`net::drainBacklog`: two
+  moves with the same keys become one, the looks summed, a move a tick).
+  The 6 left are a cushion for a while: a hitch longer than the moves left
+  starves the host, which steps the last move again, look included
+  (`0x004ac6ca`), and the client's look snaps by those ticks on the next
+  record, as retail's does past its own cushion. At 3 kept (6 December)
+  every later hitch snapped; 6 absorbs a second stall under 0.2 s (5 ticks)
+  soon after the first. But kept for good (5de023e) it was 0.2 s more
+  input delay for the rest of the round after any hitch, so a queue over
+  2 moves at every tick for 0.5 s (`kStandingTicks`) has one move folded,
+  and then is watched as long again: the delay goes back to 2 moves (one
+  spare for a packet a tick late) at 2 moves a second
+  (`NetHost_MoveCushionAbsorbsASecondShortStallThenDrains`). The queue
+  holds at most 32 moves (1 s, about what an honest client sends a frozen
+  host inside its 30-packet window, 3 moves a packet): past that the
+  oldest is folded, or dropped when no pair folds, so a client flooding
+  moves whose keys change each move costs the host neither memory nor a
+  longer drain search each tick (`NetHost_MoveFloodStaysBounded`).
+  Setting the three to `std::numeric_limits<size_t>::max()` never folds or
+  drops: exactly retail. It is host-side only, with nothing on the wire
+  changed. Catching the host's tick clock up on the ticks it drops instead
+  (the backlog's main cause) would not cover a client's own stall, and
+  would let a host already too slow for 30 ticks a second fall further
+  behind, so the clock still resyncs as retail's.
 - **The record's aim** is the soldier's after the record's move: retail's
   writer takes `+0x270` (`0x005fc4e0`), which only the input step sets
   (`0x0058ad35`). The host gives the round the next move's input before the

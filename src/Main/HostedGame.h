@@ -188,6 +188,9 @@ public:
 	// clients sent and sends them the world.
 	void tick();
 	size_t clientCount() const;
+	// The most moves a joined player has had waiting at once (for tests); 0
+	// for no such player.
+	size_t mostMovesWaiting(int player) const;
 	// A client's spectator camera as JoinAsSpectator last set it (the mode,
 	// 0 none; the player followed, -1 none); false for no such player.
 	bool spectatorCamera(int player, int& mode, int& follow) const;
@@ -412,6 +415,8 @@ private:
 		uint32_t ticksStarved = 0;               // for the log
 		size_t mostWaiting = 0;                  // the most moves waiting at once, for the log
 		uint32_t movesFolded = 0;                // moves folded into the next to drain a backlog, for the log
+		uint32_t movesDropped = 0;               // the oldest dropped past kMovesWaitingMost, for the log
+		uint32_t ticksOverStanding = 0;          // ticks in a row with more than kMovesStanding waiting
 		// For the log: the first and last move index received, the indices
 		// skipped (moves the host never got), the ticks stepped since the
 		// first. The index span over the ticks compares the two clocks (a

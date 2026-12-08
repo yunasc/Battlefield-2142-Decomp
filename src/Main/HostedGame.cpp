@@ -35,21 +35,34 @@ namespace {
 
 constexpr float kDegreesPerMouseLookUnit = 5.0f; // 0x0058a6d0's turn per PIMouseLook unit
 constexpr float kTickSeconds = 1.0f / 30;
-// A deliberate departure from retail: the moves a joined player may have
-// waiting before the host folds its backlog (net::drainBacklog), 6 (0.2 s).
+// A deliberate departure from retail: how the host drains a joined player's
+// move backlog (net::drainBacklog folds two moves with the same keys into one).
 // - Retail steps one move a tick and never folds: the list has no limit,
 //   and with none waiting the last move is stepped again (0x004ac6ca). A
 //   backlog left by a hitch (a host frame over 10 ticks, a client stalled
 //   and catching up) stays for good: about 1 s more delay after a 1 s
 //   host freeze, but it is a cushion that later hitches eat into.
-// - Here the backlog past this many is folded a move a tick, so the delay
-//   a hitch adds goes back down to at most about 0.2 s.
-// - The tradeoff: a hitch longer than the cushion starves the host, which
-//   repeats the last move, look included, and the client's look snaps on
-//   the next record. At 3 (cfa254a) every later hitch did: one 24 degree
-//   snap became five. 6 absorbs a second stall under 0.2 s (5 ticks).
-// std::numeric_limits<size_t>::max() never folds: exactly retail.
+// - Here a burst past kMoveCushion (6, 0.2 s) is folded a move a tick, at
+//   once. What stays is kept a while as a cushion against a second stall
+//   (at 3 kept, cfa254a, every later hitch starved the host, which repeated
+//   the last move's look, and the client's look snapped on the next record),
+//   but not for good: a queue that hasn't been down to kMovesStanding at a
+//   tick for kStandingTicks (0.5 s) is a standing delay, not jitter, and one
+//   move is folded. So a hitch's delay goes back to 2 moves (one spare
+//   for a packet a tick late) at 2 moves a second.
+// std::numeric_limits<size_t>::max() for both never folds: exactly retail.
 constexpr size_t kMoveCushion = 6;
+constexpr size_t kMovesStanding = 2;
+constexpr uint32_t kStandingTicks = 15;
+// Not retail's either (the list has no limit): the most moves a joined
+// player may have waiting. An honest client can't get further ahead: it
+// holds its packets 30 past the host's last acknowledgement (0x006aa140),
+// and each carries its last 3 moves, so a frozen host has at most about 32
+// from it (1 s). Past that a client is making moves faster than its ticks
+// (a speed hack, or a flood of moves whose keys change each move so none
+// fold): the oldest is folded if it can be, else dropped, so the queue and
+// the drain's work each tick stay bounded.
+constexpr size_t kMovesWaitingMost = 32;
 // The ghost block's header (0x00582cd0 reserves 0x2a bits: present, the
 // tick, the count, the record bit).
 constexpr size_t kGhostHeaderBits = 42;
@@ -207,9 +220,13 @@ HostedGame::HostedGame(game::GameWorld& round, game::GameLogic& logic, world::Ob
 			// The moves wait to be stepped one a tick: the input block's
 			// reader (0x00590990 -> 0x005904b0) appends each move newer than
 			// the last to the player's move list (player slot 0xa8,
-			// 0x00583770), which has no limit.
-			it->second.moves.push_back(move);
+			// 0x00583770), which has no limit. Here at most kMovesWaitingMost.
 			Client& c = it->second;
+			c.moves.push_back(move);
+			if (c.moves.size() > kMovesWaitingMost && !net::drainBacklog(c.moves, kMovesWaitingMost, kMovesWaitingMost + 1)) {
+				c.moves.pop_front();
+				++c.movesDropped;
+			}
 			if (c.lastMoveIndex >= 0 && move.index > c.lastMoveIndex + 1) {
 				c.movesMissing += static_cast<uint32_t>(move.index - c.lastMoveIndex - 1);
 			}
@@ -228,7 +245,7 @@ HostedGame::~HostedGame()
 		if (onLog) {
 			onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(client.ticksStarved) + " ticks without one, at most "
 				+ std::to_string(client.mostWaiting) + " waiting, " + std::to_string(client.moves.size()) + " at the end, "
-				+ std::to_string(client.movesFolded) + " folded, moves " + std::to_string(client.firstMoveIndex) + ".."
+				+ std::to_string(client.movesFolded) + " folded, " + std::to_string(client.movesDropped) + " dropped, moves " + std::to_string(client.firstMoveIndex) + ".."
 				+ std::to_string(client.lastMoveIndex) + " (" + std::to_string(client.movesMissing) + " missing) over "
 				+ std::to_string(client.ticksSinceFirstMove) + " ticks");
 		}
@@ -320,6 +337,16 @@ bool HostedGame::spectatorCamera(int player, int& mode, int& follow) const
 }
 
 size_t HostedGame::clientCount() const { return m_clients.size(); }
+
+size_t HostedGame::mostMovesWaiting(int player) const
+{
+	for (const auto& [id, client] : m_clients) {
+		if (client.player == player) {
+			return client.mostWaiting;
+		}
+	}
+	return 0;
+}
 
 bool HostedGame::kickPlayer(int player, bool ban, uint32_t reason)
 {
@@ -1163,7 +1190,7 @@ void HostedGame::left(int id)
 	if (onLog) {
 		onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(it->second.ticksStarved) + " ticks without one, at most "
 			+ std::to_string(it->second.mostWaiting) + " waiting, " + std::to_string(it->second.moves.size()) + " at the end, "
-			+ std::to_string(it->second.movesFolded) + " folded, moves " + std::to_string(it->second.firstMoveIndex) + ".."
+			+ std::to_string(it->second.movesFolded) + " folded, " + std::to_string(it->second.movesDropped) + " dropped, moves " + std::to_string(it->second.firstMoveIndex) + ".."
 			+ std::to_string(it->second.lastMoveIndex) + " (" + std::to_string(it->second.movesMissing) + " missing) over "
 			+ std::to_string(it->second.ticksSinceFirstMove) + " ticks");
 	}
@@ -2282,10 +2309,15 @@ void HostedGame::applyMoves()
 		// Not the original's (one move a tick, the list unbounded; see
 		// kMoveCushion): past kMoveCushion waiting, two moves with the same
 		// keys are folded into one (net::drainBacklog: no press or choice
-		// lost, a tick of movement is), so a backlog drains a move a tick
-		// down to the cushion.
-		if (net::drainBacklog(client.moves, kMoveCushion)) {
+		// lost, a tick of movement is), so a burst drains a move a tick
+		// down to the cushion; a queue over kMovesStanding at every tick for
+		// kStandingTicks has one folded, then is watched as long again.
+		const size_t waiting = client.moves.size();
+		client.ticksOverStanding = waiting > kMovesStanding ? client.ticksOverStanding + 1 : 0;
+		const bool standing = client.ticksOverStanding >= kStandingTicks;
+		if (net::drainBacklog(client.moves, standing ? kMovesStanding : kMoveCushion, kMovesWaitingMost)) {
 			++client.movesFolded;
+			client.ticksOverStanding = standing && waiting <= kMoveCushion ? 0 : client.ticksOverStanding;
 		}
 		if (!client.moves.empty()) {
 			const net::PlayerMove move = client.moves.front();

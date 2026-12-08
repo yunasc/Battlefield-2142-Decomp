@@ -4671,7 +4671,7 @@ TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
 	CHECK(control.find("F+") != std::string::npos && std::abs(lastPitch - 75) < 0.01f);
 	std::deque<net::PlayerMove> drained = moves;
 	int folds = 0;
-	while (net::drainBacklog(drained, 3)) {
+	while (net::drainBacklog(drained, 3, 32)) {
 		++folds;
 	}
 	CHECK(folds > 0 && drained.size() + static_cast<size_t>(folds) == moves.size());
@@ -4682,13 +4682,13 @@ TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
 	CHECK(std::abs(drainedTurn - turn) < 0.01f && std::abs(drainedPitch - lastPitch) < 0.01f);
 	// Each fold left the rest alone: nothing at or under `kept` folds.
 	std::deque<net::PlayerMove> three(moves.begin(), moves.begin() + 3);
-	CHECK(!net::drainBacklog(three, 3) && three.size() == 3);
+	CHECK(!net::drainBacklog(three, 3, 32) && three.size() == 3);
 	// A move asking nothing but a look folds before a held key's.
 	net::PlayerMove fire, look;
 	fire.setTrigger(net::kPIFire, true);
 	look.setAxis(net::kPIMouseLookX, 0.4f);
 	std::deque<net::PlayerMove> heldThenIdle {fire, fire, look, look};
-	CHECK(net::drainBacklog(heldThenIdle, 3) && heldThenIdle.size() == 3 && heldThenIdle[1].trigger(net::kPIFire)
+	CHECK(net::drainBacklog(heldThenIdle, 3, 32) && heldThenIdle.size() == 3 && heldThenIdle[1].trigger(net::kPIFire)
 		&& heldThenIdle[2].axes[net::kPIMouseLookX] == 80);
 }
 
@@ -4779,11 +4779,16 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 
 // A joined client's stalls (its process stopped, then its ticks caught up
 // in a burst): the host starves through the first, and the burst left past
-// kMoveCushion (6, 0.2 s) is drained, the 6 kept as a cushion. A second stall
-// of 5 ticks then starves no tick and the turning client's prediction isn't
-// corrected: with 3 kept (cfa254a) it starved 3 ticks, the host repeated the
-// last move's turn (0x004ac6ca) and the record snapped the look by them.
-TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
+// kMoveCushion (6, 0.2 s) is drained at once, the 6 kept as a cushion. A
+// second stall of 5 ticks soon after then starves no tick and the turning
+// client's prediction isn't corrected: with 3 kept (cfa254a) it starved 3
+// ticks, the host repeated the last move's turn (0x004ac6ca) and the record
+// snapped the look by them. The cushion isn't a delay for good (5de023e kept
+// 6 after any hitch, 0.2 s more for the rest of the round): a queue over
+// kMovesStanding (2) at every tick for 0.5 s has a move folded, so after the
+// second burst it is back to 2 within about 2 s, the host stepping each move
+// a tick after the client sent it, and starving no tick on the way down.
+TEST(NetHost_MoveCushionAbsorbsASecondShortStallThenDrains)
 {
 	HostRange range;
 	dice::hfe::game::GameWorld& round = *range.round;
@@ -4804,12 +4809,19 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		return t ? net::ghostTemplateFrom(range.templates, *t) : net::GhostTemplateNode {};
 	});
 	host::SoldierPrediction prediction(round);
-	client.onMoveSent = [&prediction](const net::PlayerMove& move) { prediction.step(move); };
+	int32_t lastSent = -1, lastStepped = -1;
+	client.onMoveSent = [&](const net::PlayerMove& move) {
+		prediction.step(move);
+		lastSent = move.index;
+	};
 	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
 	bool stepped = false, measuring = false;
 	int starved = 0;
 	float worstError = 0;
-	hosted.onMoveStepped = [&](int, int32_t, const dice::hfe::game::SoldierInput&) { stepped = true; };
+	hosted.onMoveStepped = [&](int, int32_t index, const dice::hfe::game::SoldierInput&) {
+		stepped = true;
+		lastStepped = index;
+	};
 	uint32_t records = 0;
 	dice::hfe::game::SoldierInput input;
 	const auto clientTick = [&] {
@@ -4867,7 +4879,7 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		step();
 	}
 	stall(9); // 0.3 s
-	for (int i = 0; i < 60; ++i) {
+	for (int i = 0; i < 10; ++i) { // under kStandingTicks: the cushion still 6
 		step();
 	}
 	measuring = true;
@@ -4879,6 +4891,77 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		std::printf("second stall: host starved %d ticks, worst look correction %f degrees\n", starved, worstError);
 	}
 	CHECK(starved == 0 && worstError < 0.05f);
+	// The drain down to kMovesStanding: 4 folds 15 ticks apart from the burst.
+	for (int i = 0; i < 60; ++i) {
+		step();
+	}
+	int behindMost = 0;
+	for (int i = 0; i < 15; ++i) {
+		step();
+		behindMost = std::max(behindMost, lastSent - lastStepped);
+	}
+	if (starved || behindMost != 1) {
+		std::printf("drained: host starved %d ticks, stepped %d moves behind the client\n", starved, behindMost);
+	}
+	CHECK(starved == 0 && behindMost == 1);
+}
+
+// A client flooding the host with moves (ten a tick, as a speed hack would,
+// fire flipped each move so no two fold): the host's queue for it stays at
+// kMovesWaitingMost (32), the oldest dropped, so it neither grows the host's
+// memory nor its drain's search each tick, and the host steps the newest
+// moves at most 32 behind.
+TEST(NetHost_MoveFloodStaysBounded)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Flooder";
+	client.sendOnTicks = true;
+	int32_t lastSent = -1, lastStepped = -1;
+	client.onMoveSent = [&](const net::PlayerMove& move) { lastSent = move.index; };
+	hosted.onMoveStepped = [&](int, int32_t index, const dice::hfe::game::SoldierInput&) { lastStepped = index; };
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	const auto hostTick = [&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the client's packets in (loopback)
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil([&] { client.update(); hostTick(); },
+		[&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int player = client.world().localPlayer();
+	const int32_t floodStart = lastSent;
+	dice::hfe::game::SoldierInput input;
+	int behindMost = 0;
+	for (int tick = 0; tick < 150; ++tick) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the host's acknowledgement in
+		client.update();
+		for (int i = 0; i < 10; ++i) {
+			input.fire = !input.fire;
+			client.setInput(net::playerInputFrom(input));
+			client.simulatedTick();
+		}
+		hostTick();
+		if (tick >= 100) {
+			behindMost = std::max(behindMost, lastSent - lastStepped);
+		}
+	}
+	const size_t most = hosted.mostMovesWaiting(player);
+	if (lastSent - floodStart < 1000 || most != 32 || behindMost > 32 + 10) {
+		std::printf("flood: %d moves sent over 150 ticks, at most %zu waiting, stepped up to %d behind\n", lastSent - floodStart,
+			most, behindMost);
+	}
+	CHECK(lastSent - floodStart >= 1000); // the flood got through: far more moves than ticks
+	CHECK(most == 32 && behindMost <= 32 + 10); // the cap, and the ten sent since the host's last read
 }
 
 // The shipped sniper rifles' scopes fine-tune (zoom.useZoomFineTuning): the
