@@ -306,8 +306,9 @@ anything), `pending-commit` (fixed in the working tree but not yet committed).
   - Tests: the full suite passes. One comparison widened its tolerance:
     `Vehicles_DriveOverSuezHills_EuFav`'s airborne ticks (faceted vs smooth
     terrain normals, out of 240) were 9 -> 12 with contraction, right at the
-    `+3` limit, and 5 -> 9 without; the limit is now `+4`. No retail-pinned value
-    moved.
+    `+3` limit, and 5 -> 9 without; the limit became `+4`. (After 9a25c72 the
+    smoothed drive fell to 3, so that comparison was dropped; the count is only
+    printed now.) No retail-pinned value moved.
 - **Still open:** matching across machines also needs the same `libm`
   (`sin`, `cos`, `atan2`, `exp` differ between Apple's, glibc's and the UCRT's),
   and the i686 retail-compat build computes in x87 extended precision unless it

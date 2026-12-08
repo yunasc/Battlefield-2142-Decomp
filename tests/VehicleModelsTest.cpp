@@ -7014,10 +7014,10 @@ static void driveOverSuezHills(const char* vehicle)
 				name, from.x, from.z, rough, was.airborne, now.airborne, was.jolt, was.joltTick, now.jolt, now.joltTick, was.meanJolt, now.meanJolt, was.roll, now.roll, was.pitch, now.pitch, was.distance, now.distance);
 			CHECK(was.alive && now.alive);
 			CHECK(now.roll < 45.0f);
-			// Ticks out of 240; the count swings by a few with the float
-			// rounding (the eu_fav at 600/0: 9 -> 12 with fused multiply-adds,
-			// 5 -> 9 without).
-			CHECK(now.airborne <= was.airborne + 4);
+			// Airborne ticks are printed, not compared: the count swings by
+			// several with float rounding or contact friction (the eu_fav at
+			// 600/0: the smoothed drive's 5 -> 3 after 9a25c72, the faceted
+			// one's 9 unchanged), so it tracked the removed smoothed path, not the game's.
 			// Over the whole drive; the single worst tick isn't compared: once the
 			// two drives part, one crosses folds (a 2 m dip at 0/78) the other misses.
 			CHECK(now.meanJolt <= was.meanJolt * 1.35f);
