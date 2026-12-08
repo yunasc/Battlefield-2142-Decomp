@@ -3937,7 +3937,7 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	const bool hunting = evading || (own && hunt(bot, self, *vehicle, pilot, rootAi, dt, seconds, input));
 	if (breaking) {
 		bot.flyState = "break off";
-		pilot.flyTo(toAi(at + bot.airBreak * 150.0f + physics::Vec3 {0, sense.climb, 0}), 25);
+		pilot.flyTo(toAi(at + bot.airBreak * 150.0f), 25); // holdHeight adds sense.climb itself
 	} else if (hunting) {
 		bot.heliPlanned = false; // the plans start afresh after the hunt
 	} else if (titanMode == 2 || titanMode == 4) {

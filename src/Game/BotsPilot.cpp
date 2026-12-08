@@ -183,6 +183,8 @@ float BotManager::avoidAircraft(Bot& bot, const GameWorld::VehicleInfo& own)
 		}
 	}
 	float climb = 0, soonest = 3;
+	physics::Vec3 breakTo; // the soonest pass's way off, written once the loop has seen them all
+	const bool mayBreak = m_time >= bot.airBreakUntil;
 	for (const size_t i : m_aircraft) {
 		const GameWorld::VehicleInfo& v = m_vehicles[i];
 		const physics::Vec3 d = v.position - own.position, w = v.velocity - own.velocity;
@@ -197,15 +199,18 @@ float BotManager::avoidAircraft(Bot& bot, const GameWorld::VehicleInfo& own)
 		}
 		const bool higher = d.y < 0 || (d.y == 0 && own.object > v.object);
 		climb = climb == 0 ? (higher ? 25.0f : -25.0f) : std::max(climb, higher ? 25.0f : -25.0f); // over one, under another: up
-		if (t < soonest && m_time >= bot.airBreakUntil) {
+		if (mayBreak && t < soonest) {
 			soonest = t;
 			// Away from where the other passes, else (dead ahead) to the right.
 			const physics::Vec3 right = flat(own.right);
 			const float across = miss.x * right.x + miss.z * right.z;
 			const physics::Vec3 side = std::fabs(across) > 3 ? right * (across > 0 ? -1.0f : 1.0f) : right;
-			bot.airBreak = flat(flat(own.forward) + side * 1.5f);
-			bot.airBreakUntil = m_time + 1.5f;
+			breakTo = flat(flat(own.forward) + side * 1.5f);
 		}
+	}
+	if (mayBreak && soonest < 3) {
+		bot.airBreak = breakTo;
+		bot.airBreakUntil = m_time + 1.5f;
 	}
 	if (climb != 0) {
 		bot.airAvoidClimb = climb;
