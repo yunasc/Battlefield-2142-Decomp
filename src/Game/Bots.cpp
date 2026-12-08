@@ -3901,14 +3901,28 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	}
 	const bool armed = m_settings.plugin(rootAi, "Armament") != nullptr;
 	// The enhanced flight (not retail): S to sink, only where the vehicle's
-	// regulateVerticalPos holds it at PIThrottle 0 (the transports: 120 m to
-	// 30 m in 14 s, never without; the gunships sink at 0, 18 s, and with S
-	// held 120 m: VehicleModelsTest), and out of other aircraft's way
-	// (BotsPilot.cpp avoidAircraft), not while held or parked on a deck.
+	// regulateVerticalPosInput is PIThrottle (the transports: 120 m to 30 m in
+	// 14 s, never without; the gunships sink at 0, 18 s, and with S held 120
+	// m: VehicleModelsTest; a bot transport down to its 25 m hover height in
+	// some 16 s, Vehicles_BotPilotsTransportPressesDownToSink), and out of
+	// other aircraft's way (BotsPilot.cpp avoidAircraft), not while held or
+	// parked on a deck. holdHeight presses S only while the hull rises
+	// faster than it wants (wantVy under v.y): to sink to a height below
+	// it, never on the way up, and holding level only against a rise the
+	// regulator already opposes. Held (titan hold) or in the take-off wait
+	// the collective is let go below, parked the pilot is reset.
 	if (m_settings.pilotsHunt() || m_settings.titanPlay()) {
 		const world::Object* object = m_world.objects().find(vehicle->object);
 		const world::ObjectTemplate* t = object ? object->objectTemplate() : nullptr;
+		const auto regulates = [t] {
+			if (!t) {
+				return false;
+			}
+			const auto it = t->settings().find("regulateVerticalPosInput");
+			return it != t->settings().end() && it->second == "PIThrottle";
+		};
 		const bool flying = titanMode == 0 || titanMode == 2 || titanMode == 4; // not held or parked on a deck
+		sense.descend = flying && self.seat == 0 && regulates();
 		sense.climb = flying && self.seat == 0 && bot.heli.airborne && hag > 10 ? avoidAircraft(bot, *vehicle) : 0.0f;
 	}
 	if (m_stats) {
