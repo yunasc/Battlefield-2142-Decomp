@@ -7745,8 +7745,6 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	// The distance kept (on foot); with +0x248 the plan's move goes to the
 	// order's spot instead (MoveToFinding at the Mobile maxSpeed).
 	bool moving = false;
-	float walkYaw = 0;
-	bool walkAside = false;
 	if (!self.vehicle && bot.orderMove) {
 		if (horizontal2(bot.orderSpot - self.position) > 2.0f * 2.0f) {
 			// The walk's own look (steer's aim at its steering point) is not
@@ -7758,10 +7756,8 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 			bot.yawError = yawError;
 			bot.pitchError = pitchError;
 			bot.lastAimPoint = aimPoint;
-			// The way the walk wants; the aim keeps the look, so the walk
-			// goes by throttle and strafe against it (below).
-			walkYaw = self.yaw + input.turn;
-			walkAside = true;
+			// The walk goes by throttle and strafe against the aim's look
+			// (steer, the plan's own steering statement 0x100cd3b0).
 			input.turn = 0;
 			moving = !bot.lobHold;
 		}
@@ -7847,16 +7843,6 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	}
 	aim(bot, self, aimPoint, inSight && !lob && !guidedPlan ? target.velocity : physics::Vec3 {}, true,
 		lob || guidedPlan ? std::string() : weaponTemplate, input, seconds);
-	if (walkAside) {
-		// The walk to the spot while the look stays on the target (the
-		// plan's MoveToFinding and aim run side by side; the rewrite's
-		// soldier walks along its look, so the way goes to throttle and
-		// strafe, right positive, against the aim's heading).
-		const float rel = std::remainder(walkYaw - (self.yaw + input.turn), 360.0f) * kRadians;
-		const float m = input.throttle;
-		input.throttle = m * std::cos(rel);
-		input.strafe = m * std::sin(rel);
-	}
 
 	// The firing pose, standing still and not turning (the SoldierPose
 	// statement 0x1008e4e0 / 0x1008e4f0: standing while the throttle, strafe
@@ -8419,11 +8405,13 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	bot.look.moveX = d.x;
 	bot.look.moveZ = d.z;
 	bot.look.pausedAt = 0;
-	if (!self.vehicle && !bot.look.paused) {
-		// The look is the agent's (BotsLook.cpp); the steering statement
-		// (0x100cd3b0) turns the way into throttle and strafe against the
-		// view: clamp(sign(c) sqrt|c|) for the forward and the side
-		// components, times the speed.
+	if (!self.vehicle && (!bot.look.paused || (!input.sprint && self.pose != SoldierPose::Prone))) {
+		// The look is the agent's (BotsLook.cpp) or a plan's aim; the
+		// steering statement (0x100cd3b0, the agent's or the plan's own)
+		// turns the way into throttle and strafe against the view:
+		// clamp(sign(c) sqrt|c|) for the forward and the side components,
+		// times the speed. It turns the body instead only for a sprint
+		// (PISprint, mask 0x2000) or prone (pose 4), below.
 		const float fx = std::sin(self.yaw * kRadians), fz = std::cos(self.yaw * kRadians);
 		const float ahead = fx * d.x + fz * d.z, side = fz * d.x - fx * d.z;
 		const auto root = [](float c) { return std::clamp(std::copysign(std::sqrt(std::fabs(c)), c), -1.0f, 1.0f); };
@@ -8442,10 +8430,11 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	bot.zoomPress = bot.zoom.level() > 0 && !bot.zoomKey;
 	const physics::Vec3 eye = botEye(self);
 	bot.look.quiet = true; // the walk's own look (a plan's aim holds the agent)
-	// The walk's steering statement (0x100cd3b0, a plan's own, 0x10079489)
-	// runs the controller (0x100cd4f3) with its own last errors (+0x18 /
-	// +0x1c) and no lead: the plan's aim keeps its errors, aim point and
-	// pitch history, or its derivative and bias read the walk's look.
+	// Sprinting or prone, the walk's steering statement (0x100cd3b0, a
+	// plan's own, 0x10079489) runs the controller (0x100cd4f3) with its own
+	// last errors (+0x18 / +0x1c) and no lead: the plan's aim keeps its
+	// errors, aim point and pitch history, or its derivative and bias read
+	// the walk's look.
 	const physics::Vec3 aimPoint = bot.lastAimPoint;
 	const int aimTarget = bot.lastAimTarget;
 	const float yawError = bot.yawError, pitchError = bot.pitchError;
