@@ -5636,6 +5636,13 @@ void GameWorld::restartPlayers(float spawnIn)
 	}
 }
 
+void GameWorld::holdSpawn(int id, float spawnIn)
+{
+	if (Player* player = findPlayer(id); player && !player->alive) {
+		player->respawnIn = spawnIn;
+	}
+}
+
 // The rest of the countdown's reset (GameLogic::reset 0x004ce910, from the
 // round's slot 0x24 0x004be630): after the soldiers (0x004ce850, see
 // restartPlayers) the object manager drops what the round made (slot 0x98;

@@ -341,3 +341,74 @@ TEST(ScriptHost_RemagenApcAlleyCaptureBar)
 	remagenAlley(true, 2);
 	remagenAlley(true, 0, true);
 }
+
+// Remaster Shuhia Taiba gpm_cq, hosted: the start's countdown (sv.startDelay)
+// has begun and reset the round before the player joins. Joining then, he
+// waits out its end (GameWorld::holdSpawn, as 0x004bd2a0's spawn time), so
+// the PlayerSpawn the game mode hears only once the round plays sets his
+// `killed`, which gpm_cq's onCPTrigger reads: he captures Central Base.
+// Spawned during the countdown instead, his spawn went unheard and every
+// trigger call failed on `killed` (user report 2026-12-12; not checked
+// here: bf2's player cache outlives a ScriptHost, so an earlier test's
+// `killed` would hide it).
+TEST(ScriptHost_ShuhiaCountdownJoinCaptures)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	const std::string mod = "mods/Project_Remaster_v17_Final";
+	titantest::TitanLevel level(gameDir, "Shuhia_Taiba", 32, false, mod.c_str(), true, nullptr, "gpm_cq");
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::GameLogic logic;
+	logic.mapSize = 32;
+	game::ServerSettings settings;
+	settings.gameMode = "gpm_cq";
+	settings.mapName = "Shuhia_Taiba";
+	game::ScriptBridge bridge(*level.world, logic, settings, mod);
+	std::string errors;
+	script::ScriptHost host(bridge, {std::string(gameDir) + "/python", std::string(gameDir) + "/" + mod + "/python"},
+		[&errors](const std::string& line) {
+			if (line.compare(0, 7, "stderr:") == 0) errors += line + "\n";
+		});
+	level.sink = [&host](const std::string& event, const game::ScriptArgs& args) { host.raise(event, args); };
+	logic.setEventSink(level.sink);
+	level.afterTick = [&] { logic.tick(1.0f / 30); host.update(); };
+	level.world->startRound();
+	logic.startRound();
+	CHECK(host.startGameMode("gpm_cq"));
+	// main.cpp's hosted start: waiting for no one, a 3 s countdown.
+	host.setGameStatus(game::GameStatus::PreGame);
+	logic.waitToStart(0, 3, 300, [&] { return static_cast<int>(level.world->playerList().size()); });
+	host.setGameStatus(game::GameStatus::Playing);
+	host.setRoundPlaying(false);
+	logic.onPlaying = [&host] { host.setRoundPlaying(true); };
+	logic.onCountdown = [&] {
+		host.setGameStatus(game::GameStatus::PreGame);
+		level.world->restartPlayers(logic.startCountdown() + 2.0f / 30.0f);
+		level.world->resetRound();
+		host.raise("Reset", {game::ScriptValue::integer(0)});
+		host.setGameStatus(game::GameStatus::Playing);
+	};
+	level.run(1.0f / 30);
+	CHECK(logic.roundState() == 2);
+	level.world->holdSpawn(level.world->joinPlayer(2), logic.startCountdown() + 2.0f / 30.0f);
+	level.run(3.5f);
+	CHECK(logic.roundState() == 3);
+	game::GameWorld::PlayerInfo info;
+	CHECK(level.world->playerInfo(level.world->localPlayer(), info) && info.alive);
+	game::ControlPoint* cp = nullptr;
+	for (auto& point : level.world->controlPoints()) {
+		const auto* t = point.object ? point.object->objectTemplate() : nullptr;
+		if (t && t->name() == "CPNAME_ST_32_Central_Base") cp = level.world->controlPointOf(point.object->id());
+	}
+	CHECK(cp && cp->team == 0);
+	if (!cp || !info.alive) return;
+	const auto pos = cp->object->position();
+	const float x = pos.x + 4, z = pos.z;
+	CHECK(level.world->setSoldierPosition(info.soldier, {x, level.world->terrainHeight(x, z), z}));
+	level.runUntil(60, [&] { return cp->team == 2; });
+	CHECK(cp->team == 2);
+	CHECK(errors.empty());
+	if (!errors.empty()) std::fprintf(stderr, "%s", errors.c_str());
+}

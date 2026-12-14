@@ -578,6 +578,9 @@ public:
 	// (0x004bd2a0 sets each player's spawn time, slot 0x100, to its end).
 	// The world's part is resetRound.
 	void restartPlayers(float spawnIn);
+	// One who joins during the countdown waits out its end the same way
+	// (0x004bd2a0's spawn time); his spawn then comes with the round playing.
+	void holdSpawn(int id, float spawnIn);
 	// The countdown's reset of the world (GameLogic::reset 0x004ce910, after
 	// restartPlayers): what the round made goes (the spawned vehicles and
 	// Titans with what they carry, rounds and mines, kits on the ground,

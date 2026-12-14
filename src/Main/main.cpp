@@ -10323,6 +10323,14 @@ int runGame(Options& options, Session& session)
 			}
 			bots.setTeamKits(team, std::move(teamKits));
 		}
+		// A hosted round's countdown began in the first step, its reset
+		// (onCountdown) before anyone below joined: they wait out its end as
+		// the reset's players do (0x004bd2a0), so their first spawn comes with
+		// the round playing and the game mode's PlayerSpawn handler hears it
+		// (gpm_cq's onCPTrigger reads the `killed` it sets).
+		const auto countdownSpawnIn = [&] {
+			return hosted && gameLogic.roundState() == 2 ? gameLogic.startCountdown() + 2.0f / 30.0f : 0.0f;
+		};
 		for (int i = 0; i < (bots.enabled() ? options.bots : 0); ++i) {
 			const int team = i % 2 == 0 ? (options.playTeam == 1 ? 2 : 1) : (options.playTeam == 1 ? 1 : 2);
 			// A bot's name: the next of AI/BotNames.ai's (aiSettings.addBotName,
@@ -10336,7 +10344,9 @@ int runGame(Options& options, Session& session)
 				round.setKit(bot, kit.name, kit.soldier);
 			}
 			round.joinAiSquad(bot); // AIDLL 0x10089000
-			if (!round.spawnSoldier(bot)) {
+			if (const float wait = countdownSpawnIn(); wait > 0) {
+				round.holdSpawn(bot, wait);
+			} else if (!round.spawnSoldier(bot)) {
 				std::fprintf(stderr, "no spawn point for bot %d (team %d)\n", i + 1, team);
 			}
 		}
@@ -10395,15 +10405,29 @@ int runGame(Options& options, Session& session)
 			const bool enterDeploymentFirst = options.view && options.drive.empty() && options.simulate == 0 && !hosted
 				&& (options.spawnScreen || (options.screenshot.empty() && options.actions.empty() && options.remoteActions.empty()
 					&& options.inputScript.empty() && options.menuScript.empty() && options.hudClicks.empty() && options.console.empty())) && options.kit.empty();
-			const int local = enterDeploymentFirst ? round.joinPlayer(options.playTeam) : -1;
+			if (enterDeploymentFirst) {
+				round.joinPlayer(options.playTeam);
+			}
 			if (!options.unlocks.empty()) {
 				// --unlocks: these containers chosen and owned, as the customise
 				// screen's equipped unlocks (the rest stay owned).
 				round.localPlayerUnlocks = options.unlocks;
 				round.localPlayerOwned = options.unlocks;
 			}
-			const world::Object* player = enterDeploymentFirst ? nullptr : round.spawnPlayer(options.playTeam);
-			if (player && !options.kit.empty()) {
+			// Play (not a diagnostic wanting the soldier now) waits out a hosted
+			// round's countdown as the bots do.
+			const float heldFor = enterDeploymentFirst || !options.drive.empty() || !options.actions.empty()
+					|| !options.screenshot.empty()
+				? 0.0f
+				: countdownSpawnIn();
+			if (heldFor > 0) {
+				round.holdSpawn(round.joinPlayer(options.playTeam), heldFor);
+			}
+			// In the window his spawn wants deployment's Done (the viewer's
+			// requireSpawnConfirmation), as a local round's first deployment.
+			const bool deployHeld = heldFor > 0 && options.simulate == 0;
+			const world::Object* player = enterDeploymentFirst || heldFor > 0 ? nullptr : round.spawnPlayer(options.playTeam);
+			if ((player || heldFor > 0) && !options.kit.empty()) {
 				// --kit: the kit of the team's list, taken as the spawn screen's
 				// choice and spawned with at once (the first soldier is let go).
 				const auto& kits = gameLogic.team(options.playTeam).kits;
@@ -10421,25 +10445,27 @@ int runGame(Options& options, Session& session)
 					std::fprintf(stderr, "\n");
 				} else {
 					round.setKit(round.localPlayer(), chosen->name, chosen->soldier);
-					round.setHitPoints(round.playerObject(), 0);
-					step();
-					player = round.spawnPlayer(options.playTeam);
+					if (player) {
+						round.setHitPoints(round.playerObject(), 0);
+						step();
+						player = round.spawnPlayer(options.playTeam);
+					}
 				}
 			}
-			if (enterDeploymentFirst || player) {
+			if (enterDeploymentFirst || player || heldFor > 0) {
 				// Our soldier's name, as a client sends it (--name, else the menu's soldier).
 				const std::string name = !options.playerName.empty() ? options.playerName
 					: session.menuBindings ? session.menuBindings->soldierName() : std::string();
 				if (!name.empty()) {
 					round.setPlayerName(round.localPlayer(), name);
 				}
-				if (enterDeploymentFirst) {
+				if (enterDeploymentFirst || deployHeld) {
 					const std::vector<int> points = round.spawnablePoints(options.playTeam);
-					round.setSpawnChoice(local, points.empty() ? -1 : points.front());
+					round.setSpawnChoice(round.localPlayer(), points.empty() ? -1 : points.front());
 				}
-				g_initialDeploymentPending = enterDeploymentFirst;
-				if (enterDeploymentFirst) {
-					std::printf("player joined team %d; awaiting initial deployment (player %d)\n", options.playTeam, local);
+				g_initialDeploymentPending = enterDeploymentFirst || deployHeld;
+				if (enterDeploymentFirst || deployHeld) {
+					std::printf("player joined team %d; awaiting initial deployment (player %d)\n", options.playTeam, round.localPlayer());
 				}
 				round.joinSquad(round.localPlayer(), round.openSquad(options.playTeam));
 				if (options.squadLeader) {
@@ -10463,9 +10489,11 @@ int runGame(Options& options, Session& session)
 						}
 					}
 				}
-				if (!enterDeploymentFirst) {
+				if (player) {
 					std::printf("playing %s at %.1f/%.1f/%.1f\n", player->objectTemplate()->name().c_str(),
 						player->position().x, player->position().y, player->position().z);
+				} else if (heldFor > 0 && !deployHeld) {
+					std::printf("player joined team %d; spawns as the round starts, in %.1f s\n", options.playTeam, heldFor);
 				}
 				// --actions: the player's inputs, a tick each unless a count
 				// follows ("fire:30 altfire:3 reload wait:60 item:2 firemode prone:20
