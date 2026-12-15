@@ -5,6 +5,7 @@
 #include "TestMain.h"
 
 #include <string>
+#include <type_traits>
 
 using dice::hfe::render::FrameStats;
 
@@ -68,6 +69,12 @@ TEST(FrameStats_NamesTheLoadsOfASlowFrame)
 	// Only this frame's loads; the earlier frame's were dropped.
 	CHECK(hitch == "frame-hitch: 60.0 ms; sync 41.0 loads 40.0; 2 loads over 1 ms: rock.staticmesh 40.0, rock.dds 30.0");
 }
+// A timed load names a literal or a string that outlives it; a temporary
+// string would leave the name dangling for the destructor, so it is refused.
+static_assert(std::is_constructible_v<FrameStats::Load, const char*>);
+static_assert(std::is_constructible_v<FrameStats::Load, const char (&)[12]>);
+static_assert(std::is_constructible_v<FrameStats::Load, const std::string&>);
+static_assert(!std::is_constructible_v<FrameStats::Load, std::string&&>);
 // The variable: unset, empty, 0 or negative is off; a positive number is the
 // interval; set to anything else, every 5 s.
 TEST(FrameStats_IntervalFromTheVariable)

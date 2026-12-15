@@ -268,10 +268,13 @@ Colour playerTagColour(const PlayerTagInput& in)
 
 int shownDistance(int shown, float distance)
 {
+	// Positions come from the server: a NaN distance is 0 and the rest is
+	// kept to 0..10^6 m, so the cast below is defined.
+	distance = std::isnan(distance) ? 0.0f : std::clamp(distance, 0.0f, 1.0e6f);
 	// Truncated (0x100f0be0 / 0x100ef120 set the FPU to chop before fistp).
 	const int whole = static_cast<int>(distance);
 	const int step = whole < 25 ? 0 : whole < 250 ? 2 : whole < 400 ? 5 : 9;
-	if (shown < 0 || std::abs(whole - shown) > step) {
+	if (shown < 0 || std::llabs(static_cast<long long>(whole) - shown) > step) {
 		return whole;
 	}
 	return shown;

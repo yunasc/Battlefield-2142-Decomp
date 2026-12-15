@@ -8834,11 +8834,10 @@ int runGame(Options& options, Session& session)
 			// The view looks where the predicted soldier does (body and twist,
 			// as the host's camera, GameWorld::lookYaw), plus the turn not sent
 			// yet: a turn past the twist's limit in one move turns him further
-			// than the mouse did (SoldierControl), and W walks his way.
-			if (prediction.active() && remoteLook.started) {
-				remoteLook.yaw = std::remainder(
-					prediction.lookYaw() + client.world().input().get(net::kPIMouseLookX) * net::kDegreesPerMouseLookUnit, 360.0f);
-			}
+			// than the mouse did (SoldierControl), and W walks his way. The move
+			// just sent holds this frame's mouse turn (sendTick), so what is
+			// not sent is only the quantisation's rest (pendingLook).
+			followPredictedLook();
 			if (remoteHud) {
 				// The player's update (0x005912c0): 3 a second, 0 under 0.0001.
 				remoteHud->hitIndicator -= 3.0f / 30.0f;
@@ -9800,6 +9799,11 @@ int runGame(Options& options, Session& session)
 				std::printf("%s was %s\n", name.c_str(), kick.banned ? "banned" : "kicked");
 				chat.addInfo(name + (kick.banned ? " was banned" : " was kicked"));
 			}
+			// A spawn pick whose group the server took away (or whose id it gave
+			// another group) is no pick.
+			if (g_remoteHud) {
+				g_remoteHud->forgetGoneSpawnChoice();
+			}
 			if (client.state() != net::GameClient::State::Connected) {
 				std::printf("the server ended the connection (reason %u: %s)\n", client.disconnectReason(),
 					net::disconnectReason(client.disconnectReason()));
@@ -9814,7 +9818,11 @@ int runGame(Options& options, Session& session)
 				session.disconnect = true;
 				// The menu's "joining server" box (up since the join) gives way to
 				// the reason, as a refused join's does (MenuBindings::pollJoin).
-				if (session.menuBindings) {
+				// The original (0x004b52e0) raises one for any disconnect the
+				// server sends (0x0068ee60 posts its reason, then event 0xd:
+				// activate reason 3 unless the reason set one), but none when a
+				// demo runs out (no connection: event 8); a replay's end is that.
+				if (session.menuBindings && !session.endedClient->playbackEnded()) {
 					const uint32_t reason = session.endedClient->disconnectReason();
 					session.menuBindings->raiseMessage(3, reason == 0x16 ? "banned" : "connection", static_cast<int>(reason));
 				}
@@ -10393,6 +10401,9 @@ int runGame(Options& options, Session& session)
 			std::printf("director: player %d spectates; %d bots play; following %s\n", local, bots.enabled() ? options.bots : 0,
 				game::director::policyName(options.directorSettings.policy));
 		}
+		// A soldier held for the countdown, his spawn confirmed for him (a
+		// scripted run has no DONE): the viewer requests it once it asks for one.
+		bool heldSpawnConfirmed = false;
 		if (options.playTeam != 0 && !options.director) {
 			// The soldier's chosen unlocks (every unlock is owned anyway).
 			if (session.menuBindings) {
@@ -10402,9 +10413,10 @@ int runGame(Options& options, Session& session)
 				round.localPlayerUnlocks = stats::containersFor(stats::unlockContainers(templates), session.menuBindings->soldierUnlocks());
 				round.localPlayerOwned = round.localPlayerUnlocks;
 			}
+			const bool scripted = dice::main::scriptedRun(!options.remoteActions.empty(), !options.inputScript.empty(),
+				!options.menuScript.empty(), !options.hudClicks.empty(), !options.console.empty());
 			const bool enterDeploymentFirst = options.view && options.drive.empty() && options.simulate == 0 && !hosted
-				&& (options.spawnScreen || (options.screenshot.empty() && options.actions.empty() && options.remoteActions.empty()
-					&& options.inputScript.empty() && options.menuScript.empty() && options.hudClicks.empty() && options.console.empty())) && options.kit.empty();
+				&& (options.spawnScreen || (options.screenshot.empty() && options.actions.empty() && !scripted)) && options.kit.empty();
 			if (enterDeploymentFirst) {
 				round.joinPlayer(options.playTeam);
 			}
@@ -10424,8 +10436,10 @@ int runGame(Options& options, Session& session)
 				round.holdSpawn(round.joinPlayer(options.playTeam), heldFor);
 			}
 			// In the window his spawn wants deployment's Done (the viewer's
-			// requireSpawnConfirmation), as a local round's first deployment.
-			const bool deployHeld = heldFor > 0 && options.simulate == 0;
+			// requireSpawnConfirmation), as a local round's first deployment;
+			// a scripted run's is confirmed for it, and spawns as the round starts.
+			const bool deployHeld = dice::main::heldOnDeployment(heldFor > 0, options.simulate != 0, scripted, options.spawnScreen);
+			heldSpawnConfirmed = heldFor > 0 && !deployHeld;
 			const world::Object* player = enterDeploymentFirst || heldFor > 0 ? nullptr : round.spawnPlayer(options.playTeam);
 			if ((player || heldFor > 0) && !options.kit.empty()) {
 				// --kit: the kit of the team's list, taken as the spawn screen's
@@ -10459,11 +10473,12 @@ int runGame(Options& options, Session& session)
 				if (!name.empty()) {
 					round.setPlayerName(round.localPlayer(), name);
 				}
-				if (enterDeploymentFirst || deployHeld) {
+				if (enterDeploymentFirst || (heldFor > 0 && options.simulate == 0)) {
 					const std::vector<int> points = round.spawnablePoints(options.playTeam);
 					round.setSpawnChoice(round.localPlayer(), points.empty() ? -1 : points.front());
 				}
-				g_initialDeploymentPending = enterDeploymentFirst || deployHeld;
+				// Yet to spawn: no killed lines while he waits (killedInfoShown).
+				g_initialDeploymentPending = enterDeploymentFirst || (heldFor > 0 && options.simulate == 0);
 				if (enterDeploymentFirst || deployHeld) {
 					std::printf("player joined team %d; awaiting initial deployment (player %d)\n", options.playTeam, round.localPlayer());
 				}
@@ -12663,8 +12678,7 @@ int runGame(Options& options, Session& session)
 						return knownPlayer && candidate.id == point && candidate.team == me.team;
 					});
 					if (group != groups.end()) {
-						g_remoteHud->chosenSpawnMarker = group->id;
-						g_remoteHud->chosenSpawn = group->id;
+						g_remoteHud->chooseSpawn(group->id);
 					}
 				} else {
 					hudManager.click(x, y);
@@ -12684,6 +12698,12 @@ int runGame(Options& options, Session& session)
 			viewer.onPointerMove = [&hudManager](float x, float y) { hudManager.setPointer(x, y); };
 		} else if (round.localPlayer() >= 0) {
 			round.requireSpawnConfirmation(round.localPlayer());
+			if (heldSpawnConfirmed) {
+				// DONE as pressed: the countdown's end spawns him (autoRespawn),
+				// the spawn screen closed meanwhile.
+				round.requestSpawn(round.localPlayer());
+				g_spawnScreenHidden = true;
+			}
 			// Deployment already owns input before the first soldier exists.
 			viewer.onPlayerInput = [&round, &hudPlayer, &hudLocal, &scoreboardHeld, &options, &showMenu, &startedGame, &endOfRound, &joinPending, &commanderScreen,
 										&session, &hudManager,
@@ -13081,10 +13101,15 @@ int runGame(Options& options, Session& session)
 				const auto action = dice::main::deploymentDoneAction(done, playerPresent, alive, g_initialDeploymentPending, me.respawnIn);
 				if ((done && alive) || action != dice::main::DeploymentDoneAction::None) {
 					bool joinedPickCanSubmit = true;
-					if ((!alive || manDown) && session.client && g_remoteHud && g_remoteHud->chosenSpawnMarker >= 0) {
-						// F3 stores the compact id directly from the clicked received group.
+					if (g_remoteHud) {
+						g_remoteHud->forgetGoneSpawnChoice(); // a group gone since the pick
+					}
+					if ((!alive || manDown) && session.client && g_remoteHud
+						&& (g_remoteHud->chosenSpawnMarker >= 0 || g_remoteHud->spawnPickLost)) {
+						// F3 stores the compact id directly from the clicked received group
+						// (-1 once that group went: the screen stays open, no -1 sent).
 						const int group = g_remoteHud->chosenSpawnMarker;
-						const net::SpawnGroupInfo* received = session.client->world().spawnGroup(group);
+						const net::SpawnGroupInfo* received = group >= 0 ? session.client->world().spawnGroup(group) : nullptr;
 						joinedPickCanSubmit = dice::main::joinedSpawnPickCanSubmit(true, group,
 							received && received->team == me.team);
 						if (joinedPickCanSubmit) {

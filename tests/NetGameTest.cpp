@@ -3208,3 +3208,30 @@ TEST(NetGame_SpawnGroupForTeam)
 	group(1, 2, true);
 	CHECK(world.spawnGroupFor(2) == 1 && world.spawnGroupFor(1) == 4 && world.spawnGroupFor(0) == 2);
 }
+
+// A demo or a capture replay running out ends the client as no server did
+// (playbackEnded: the menu shows no "connection lost" for it, as the
+// original's demo end raises no activate reason, 0x004b52e0 event 8).
+TEST(NetGame_PlaybackEndIsNoLostConnection)
+{
+	net::GameClient fresh;
+	CHECK(!fresh.playbackEnded());
+	net::GameClient demo;
+	bool over = false;
+	demo.playDemo([&over](std::vector<uint8_t>&) { return over ? -1 : 0; });
+	CHECK(demo.state() == net::GameClient::State::Connected && !demo.playbackEnded());
+	CHECK(demo.update()); // nothing due yet
+	CHECK(!demo.playbackEnded());
+	over = true;
+	CHECK(!demo.update());
+	CHECK(demo.state() == net::GameClient::State::Disconnected && demo.playbackEnded());
+	// A new demo starts over.
+	demo.playDemo([](std::vector<uint8_t>&) { return 0; });
+	CHECK(!demo.playbackEnded());
+	net::GameClient replay;
+	replay.playCapture({}, false);
+	CHECK(!replay.playbackEnded());
+	while (replay.update()) {
+	}
+	CHECK(replay.state() == net::GameClient::State::Disconnected && replay.playbackEnded());
+}

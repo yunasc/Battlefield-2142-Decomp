@@ -36,6 +36,27 @@ TEST(DeploymentDone_InitialAndDeathRespawnLifecycle)
 	CHECK(deploymentDoneAction(true, true, false, false, 0) == DeploymentDoneAction::Respawn);
 }
 
+// A soldier held for a hosted round's countdown: a viewed run waits on the
+// spawn screen for DONE; a scripted one (nothing presses DONE) is held
+// without it unless --spawn-screen; a --simulate run never has it.
+TEST(DeploymentHeld_ScriptedRunsSkipTheSpawnScreen)
+{
+	using dice::main::heldOnDeployment;
+	using dice::main::scriptedRun;
+	CHECK(!scriptedRun(false, false, false, false, false));
+	CHECK(scriptedRun(true, false, false, false, false));
+	CHECK(scriptedRun(false, true, false, false, false));
+	CHECK(scriptedRun(false, false, true, false, false));
+	CHECK(scriptedRun(false, false, false, true, false));
+	CHECK(scriptedRun(false, false, false, false, true));
+	CHECK(heldOnDeployment(true, false, false, false));
+	CHECK(!heldOnDeployment(true, false, true, false));
+	CHECK(heldOnDeployment(true, false, true, true));
+	CHECK(!heldOnDeployment(true, true, false, false));
+	CHECK(!heldOnDeployment(true, true, true, true));
+	CHECK(!heldOnDeployment(false, false, false, true));
+}
+
 // --menu over a level with no soldier of ours draws no HUD; a game joined
 // from the menu (playTeam 0, its soldier the server's) has its HUD and spawn
 // screen (live R4: a menu join of a retail server showed neither).

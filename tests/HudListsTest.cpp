@@ -684,7 +684,13 @@ TEST(HudLists_KitMenuPassiveAbilityNotInEquipGrid)
 	passiveCamo->components().push_back("Ability");
 	auto* slBeacon = make("ItemContainer", "Leader0", {{"unlockLevel", "0"}, {"unlockBranch", "UB_SquadLeader"}}, {"beacon"});
 	slBeacon->components().push_back("Ability");
-	make("Kit", "EU_Recon", {}, {"sniper", "Sni3", "Sni4", "SpecOp2", "SpecOp3", "SpecOp4", "Leader0"});
+	// A branch upgrade whose item has an itemIndex is still passive; a player
+	// row ability with none keeps Show 1 (0x00798dd0 only hides rows 1 and 2).
+	make("GenericFireArm", "medic_upgrade", {{"itemIndex", "6"}, {"weaponHud.unlockIcon", "medic_upgrade.tga"}});
+	make("GenericFireArm", "Ability_Sprint", {{"itemIndex", "0"}, {"weaponHud.unlockIcon", "sprint.tga"}});
+	make("ItemContainer", "Sni1", {{"unlockLevel", "1"}, {"unlockBranch", "UB_First"}}, {"medic_upgrade"})->components().push_back("Ability");
+	make("ItemContainer", "Player1", {{"unlockLevel", "1"}, {"unlockBranch", "UB_Player"}}, {"Ability_Sprint"})->components().push_back("Ability");
+	make("Kit", "EU_Recon", {}, {"sniper", "Sni1", "Sni3", "Sni4", "SpecOp2", "SpecOp3", "SpecOp4", "Leader0", "Player1"});
 
 	game::GameWorld round(templates, objects);
 	game::GameLogic logic;
@@ -698,6 +704,9 @@ TEST(HudLists_KitMenuPassiveAbilityNotInEquipGrid)
 	CHECK(kits.item(1, 3).present && !kits.item(1, 3).passive && hud.number("Kit1Item3Show") == 1);
 	CHECK(kits.item(2, 3).present && kits.item(2, 3).passive && hud.number("Kit2Item3Show") == 0);
 	CHECK(kits.item(4, 0).present && !kits.item(4, 0).passive && hud.number("Kit4Item0Show") == 1);
+	CHECK(kits.item(1, 1).present && kits.item(1, 1).passive && hud.number("Kit1Item1Show") == 0
+		&& hud.string("Kit1Item1Icon") == "medic_upgrade.tga");
+	CHECK(kits.item(3, 1).present && !kits.item(3, 1).passive && hud.number("Kit3Item1Show") == 1);
 
 	// Attempting to drag the passive upgrade into slot 1 must be ignored.
 	kits.chooseKitCustom(2, 3);
@@ -892,15 +901,23 @@ static void checkShippedKitGrid(const char* gameDir, const char* modPath)
 		for (int kit = 0; kit < 4; ++kit) {
 			kits.setKit(kit);
 			kits.update(team);
-			int shown = 0, icons = 0, missing = 0;
+			// Every present unlock has its icon: Show 1 in the ITEMS grid, or
+			// Show 0 for a kit branch's passive Ability (0x00798dd0), whose icon
+			// PlayerInfo draws (HudElementsKitsMenu.con's PlayerInfo3/4 on
+			// Kit1Item3Show / Kit2Item3Show 0).
+			int shown = 0, present = 0, passive = 0, icons = 0, missing = 0;
 			for (int row = 0; row < menu::KitMenu::kRows; ++row) {
 				for (int i = 0; i < menu::KitMenu::kItems; ++i) {
 					const std::string p = "Kit" + std::to_string(row) + "Item" + std::to_string(i);
+					const bool has = kits.item(row, i).present;
 					shown += hud.number(p + "Show") == 1;
+					present += has;
+					passive += has && hud.number(p + "Show") == 0;
+					CHECK(!has || hud.number(p + "Show") == 1 || row == 1 || row == 2);
 					icons += hud.string(p + "Icon").find("empty.tga") == std::string::npos;
 					std::string path = "Menu/HUD/Texture/" + hud.string(p + "Icon");
 					std::replace(path.begin(), path.end(), '\\', '/');
-					if (hud.number(p + "Show") == 1 && !files.exists(path)) {
+					if (has && !files.exists(path)) {
 						std::printf("  missing %s = %s\n", p.c_str(), hud.string(p + "Icon").c_str());
 						++missing;
 					}
@@ -990,7 +1007,7 @@ static void checkShippedKitGrid(const char* gameDir, const char* modPath)
 				CHECK(std::any_of(names.begin(), names.end(), [&files](const std::string& n) { return files.exists(n); }));
 			}
 			kits.setHeavyArmor(false);
-			CHECK(shown >= 8 && icons == shown && missing == 0);
+			CHECK(shown >= 8 && passive > 0 && icons == present && shown == present - passive && missing == 0);
 		}
 	}
 }

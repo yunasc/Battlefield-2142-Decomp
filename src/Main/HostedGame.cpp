@@ -35,21 +35,34 @@ namespace {
 
 constexpr float kDegreesPerMouseLookUnit = 5.0f; // 0x0058a6d0's turn per PIMouseLook unit
 constexpr float kTickSeconds = 1.0f / 30;
-// A deliberate departure from retail: the moves a joined player may have
-// waiting before the host folds its backlog (net::drainBacklog), 6 (0.2 s).
+// A deliberate departure from retail: how the host drains a joined player's
+// move backlog (net::drainBacklog folds two moves with the same keys into one).
 // - Retail steps one move a tick and never folds: the list has no limit,
 //   and with none waiting the last move is stepped again (0x004ac6ca). A
 //   backlog left by a hitch (a host frame over 10 ticks, a client stalled
 //   and catching up) stays for good: about 1 s more delay after a 1 s
 //   host freeze, but it is a cushion that later hitches eat into.
-// - Here the backlog past this many is folded a move a tick, so the delay
-//   a hitch adds goes back down to at most about 0.2 s.
-// - The tradeoff: a hitch longer than the cushion starves the host, which
-//   repeats the last move, look included, and the client's look snaps on
-//   the next record. At 3 (cfa254a) every later hitch did: one 24 degree
-//   snap became five. 6 absorbs a second stall under 0.2 s (5 ticks).
-// std::numeric_limits<size_t>::max() never folds: exactly retail.
+// - Here a burst past kMoveCushion (6, 0.2 s) is folded a move a tick, at
+//   once. What stays is kept a while as a cushion against a second stall
+//   (at 3 kept, cfa254a, every later hitch starved the host, which repeated
+//   the last move's look, and the client's look snapped on the next record),
+//   but not for good: a queue that hasn't been down to kMovesStanding at a
+//   tick for kStandingTicks (0.5 s) is a standing delay, not jitter, and one
+//   move is folded. So a hitch's delay goes back to 2 moves (one spare
+//   for a packet a tick late) at 2 moves a second.
+// std::numeric_limits<size_t>::max() for both never folds: exactly retail.
 constexpr size_t kMoveCushion = 6;
+constexpr size_t kMovesStanding = 2;
+constexpr uint32_t kStandingTicks = 15;
+// Not retail's either (the list has no limit): the most moves a joined
+// player may have waiting. An honest client can't get further ahead: it
+// holds its packets 30 past the host's last acknowledgement (0x006aa140),
+// and each carries its last 3 moves, so a frozen host has at most about 32
+// from it (1 s). Past that a client is making moves faster than its ticks
+// (a speed hack, or a flood of moves whose keys change each move so none
+// fold): the oldest is folded if it can be, else dropped, so the queue and
+// the drain's work each tick stay bounded.
+constexpr size_t kMovesWaitingMost = 32;
 // The ghost block's header (0x00582cd0 reserves 0x2a bits: present, the
 // tick, the count, the record bit).
 constexpr size_t kGhostHeaderBits = 42;
@@ -67,6 +80,27 @@ float settingFloat(const world::ObjectTemplate& t, const char* key, float fallba
 {
 	const auto it = t.settings().find(key);
 	return it == t.settings().end() ? fallback : static_cast<float>(std::atof(it->second.c_str()));
+}
+
+// A control-point, vehicle or Titan group's state for the joined players,
+// who are all human. Retail's CreateSpawnGroup point flag is the group's
+// +0x8e (0x00632e50): set when its points are all onlyForAI (0x00634f10), and
+// a human's per-point test (0x005b24f0) refuses such points (template +0x92).
+// The rewrite also clears active for a group no human teammate can use now
+// (the stock client's slot 0x28 reads +0x8e == 1 as inactive); bots don't
+// count, since they never pick from the map.
+bool humanGroupActive(const game::GameWorld& round, int team, const game::GameWorld::SpawnGroupInfo& group,
+	const std::vector<game::GameWorld::PlayerInfo>& players)
+{
+	if (group.aiOnly) return false;
+	bool hasHuman = false;
+	for (const game::GameWorld::PlayerInfo& player : players) {
+		if (player.team == team && !player.spectator && !player.ai) {
+			hasHuman = true;
+			if (round.spawnGroupAvailable(group.id, player.id)) return true;
+		}
+	}
+	return !hasHuman && group.available;
 }
 
 } // namespace
@@ -186,9 +220,13 @@ HostedGame::HostedGame(game::GameWorld& round, game::GameLogic& logic, world::Ob
 			// The moves wait to be stepped one a tick: the input block's
 			// reader (0x00590990 -> 0x005904b0) appends each move newer than
 			// the last to the player's move list (player slot 0xa8,
-			// 0x00583770), which has no limit.
-			it->second.moves.push_back(move);
+			// 0x00583770), which has no limit. Here at most kMovesWaitingMost.
 			Client& c = it->second;
+			c.moves.push_back(move);
+			if (c.moves.size() > kMovesWaitingMost && !net::drainBacklog(c.moves, kMovesWaitingMost, kMovesWaitingMost + 1)) {
+				c.moves.pop_front();
+				++c.movesDropped;
+			}
 			if (c.lastMoveIndex >= 0 && move.index > c.lastMoveIndex + 1) {
 				c.movesMissing += static_cast<uint32_t>(move.index - c.lastMoveIndex - 1);
 			}
@@ -207,7 +245,7 @@ HostedGame::~HostedGame()
 		if (onLog) {
 			onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(client.ticksStarved) + " ticks without one, at most "
 				+ std::to_string(client.mostWaiting) + " waiting, " + std::to_string(client.moves.size()) + " at the end, "
-				+ std::to_string(client.movesFolded) + " folded, moves " + std::to_string(client.firstMoveIndex) + ".."
+				+ std::to_string(client.movesFolded) + " folded, " + std::to_string(client.movesDropped) + " dropped, moves " + std::to_string(client.firstMoveIndex) + ".."
 				+ std::to_string(client.lastMoveIndex) + " (" + std::to_string(client.movesMissing) + " missing) over "
 				+ std::to_string(client.ticksSinceFirstMove) + " ticks");
 		}
@@ -299,6 +337,16 @@ bool HostedGame::spectatorCamera(int player, int& mode, int& follow) const
 }
 
 size_t HostedGame::clientCount() const { return m_clients.size(); }
+
+size_t HostedGame::mostMovesWaiting(int player) const
+{
+	for (const auto& [id, client] : m_clients) {
+		if (client.player == player) {
+			return client.mostWaiting;
+		}
+	}
+	return 0;
+}
 
 bool HostedGame::kickPlayer(int player, bool ban, uint32_t reason)
 {
@@ -1142,7 +1190,7 @@ void HostedGame::left(int id)
 	if (onLog) {
 		onLog("client " + std::to_string(id) + "'s moves: " + std::to_string(it->second.ticksStarved) + " ticks without one, at most "
 			+ std::to_string(it->second.mostWaiting) + " waiting, " + std::to_string(it->second.moves.size()) + " at the end, "
-			+ std::to_string(it->second.movesFolded) + " folded, moves " + std::to_string(it->second.firstMoveIndex) + ".."
+			+ std::to_string(it->second.movesFolded) + " folded, " + std::to_string(it->second.movesDropped) + " dropped, moves " + std::to_string(it->second.firstMoveIndex) + ".."
 			+ std::to_string(it->second.lastMoveIndex) + " (" + std::to_string(it->second.movesMissing) + " missing) over "
 			+ std::to_string(it->second.ticksSinceFirstMove) + " ticks");
 	}
@@ -1413,6 +1461,21 @@ void HostedGame::event(int id, const net::GameEvent& e)
 					m_round->setSpawnTitan(player, titan);
 					taken = true;
 				}
+			}
+			if (!taken && group > 0x3f) {
+				// A squad, vehicle or Titan id (0xc0..0xff, ours) this player
+				// can't take: its group went, or it is another squad's. The
+				// round's own mobile group ids share that range, so it is
+				// never passed on: refused as an unavailable group (6/6 back
+				// reopens deployment, as the spawn refusal does).
+				client.spawnRequested = false;
+				m_round->cancelSpawnRequest(player);
+				sendTo(id, net::makePostRemote(net::kMsgNetworkCategory, net::kNeSelectSpawnGroup));
+				if (onLog) {
+					onLog("player " + std::to_string(player) + " asks for group " + std::to_string(group)
+						+ ", which he can't take: refused");
+				}
+				break;
 			}
 			if (!taken) {
 				// Control-point 6/6 ids are the spawn manager's compact group
@@ -2246,10 +2309,15 @@ void HostedGame::applyMoves()
 		// Not the original's (one move a tick, the list unbounded; see
 		// kMoveCushion): past kMoveCushion waiting, two moves with the same
 		// keys are folded into one (net::drainBacklog: no press or choice
-		// lost, a tick of movement is), so a backlog drains a move a tick
-		// down to the cushion.
-		if (net::drainBacklog(client.moves, kMoveCushion)) {
+		// lost, a tick of movement is), so a burst drains a move a tick
+		// down to the cushion; a queue over kMovesStanding at every tick for
+		// kStandingTicks has one folded, then is watched as long again.
+		const size_t waiting = client.moves.size();
+		client.ticksOverStanding = waiting > kMovesStanding ? client.ticksOverStanding + 1 : 0;
+		const bool standing = client.ticksOverStanding >= kStandingTicks;
+		if (net::drainBacklog(client.moves, standing ? kMovesStanding : kMoveCushion, kMovesWaitingMost)) {
 			++client.movesFolded;
+			client.ticksOverStanding = standing && waiting <= kMoveCushion ? 0 : client.ticksOverStanding;
 		}
 		if (!client.moves.empty()) {
 			const net::PlayerMove move = client.moves.front();
@@ -3435,41 +3503,33 @@ int HostedGame::mapByte(float coordinate, int axis) const
 	return std::clamp(static_cast<int>((coordinate - m_terrainOrigin[axis]) / m_terrainExtent[axis] * 255), 0, 255);
 }
 
-std::vector<net::SpawnGroupInfo> HostedGame::spawnGroupsNow() const
+std::vector<net::SpawnGroupInfo> HostedGame::spawnGroupsNow(const TeamSpawnGroups& teamGroups,
+	const std::vector<game::GameWorld::PlayerInfo>& players) const
 {
 	// Control-point groups use the compact ids allocated by GameWorld in
 	// SpawnPoint registration order (0x00634e00). Their CreateSpawnGroup
 	// field is the group's own networkable ID.
 	std::vector<net::SpawnGroupInfo> out;
-	const auto players = m_round->playerList();
-	std::map<int, std::pair<int, game::GameWorld::SpawnGroupInfo>> cpGroups;
+	std::map<int, std::pair<int, const game::GameWorld::SpawnGroupInfo*>> cpGroups;
 	for (int team = 1; team <= 2; ++team) {
-		for (const game::GameWorld::SpawnGroupInfo& group : m_round->spawnGroups(team)) {
+		for (const game::GameWorld::SpawnGroupInfo& group : teamGroups[team - 1]) {
 			if (group.id > 0 && group.id <= 0x3f) {
-				cpGroups.emplace(group.id, std::make_pair(team, group));
+				cpGroups.emplace(group.id, std::make_pair(team, &group));
 			}
 		}
 	}
 	for (const auto& [id, teamAndGroup] : cpGroups) {
 		const int team = teamAndGroup.first;
-		const game::GameWorld::SpawnGroupInfo& group = teamAndGroup.second;
+		const game::GameWorld::SpawnGroupInfo& group = *teamAndGroup.second;
 		net::SpawnGroupInfo info;
 		info.id = id;
 		info.team = team;
 		info.netId = net::spawnGroupNetId(id);
 		info.hasPoints = true;
-		bool hasTeamPlayer = false;
-		bool active = false;
-		for (const game::GameWorld::PlayerInfo& player : players) {
-			if (player.team == team && !player.spectator) {
-				hasTeamPlayer = true;
-				active = active || m_round->spawnGroupAvailable(id, player.id);
-			}
-		}
-		info.active = hasTeamPlayer ? active : group.available;
+		info.active = humanGroupActive(*m_round, team, group, players);
 		// Native mapping: the stock group slot 0x28 treats +0x8e == 1 as
-		// inactive for human selection (T6). Use that bit to expose the
-		// native availability result; this is not proven retail provenance.
+		// inactive for human selection (T6). Retail sets it for an AI-only
+		// group; it also carries the humans' availability now.
 		info.pointFlag = !info.active;
 		info.position = {group.position.x, group.position.y, group.position.z};
 		info.mapX = mapByte(group.position.x, 0);
@@ -3491,8 +3551,13 @@ int HostedGame::freeSpawnGroupId(const std::set<int>& taken) const
 
 void HostedGame::trackSpawnGroups()
 {
+	const auto players = m_round->playerList();
+	TeamSpawnGroups teamGroups;
+	for (int team = 1; team <= 2; ++team) {
+		teamGroups[team - 1] = m_round->spawnGroups(team);
+	}
 	std::map<int, net::SpawnGroupInfo> now;
-	for (const net::SpawnGroupInfo& info : spawnGroupsNow()) {
+	for (const net::SpawnGroupInfo& info : spawnGroupsNow(teamGroups, players)) {
 		now.emplace(info.id, info);
 	}
 	// The groups made as the round goes, kept while their squad has a
@@ -3507,7 +3572,6 @@ void HostedGame::trackSpawnGroups()
 		bool active = false;
 	};
 	std::map<std::pair<int, int>, SquadCarrier> squads;
-	const auto players = m_round->playerList();
 	for (const game::GameWorld::PlayerInfo& p : players) {
 		if (p.squad == 0 || !p.squadLeader) {
 			continue;
@@ -3536,7 +3600,7 @@ void HostedGame::trackSpawnGroups()
 	};
 	std::map<uint32_t, MobileGroup> vehicles, titans;
 	for (int team = 1; team <= 2; ++team) {
-		for (const game::GameWorld::SpawnGroupInfo& group : m_round->spawnGroups(team)) {
+		for (const game::GameWorld::SpawnGroupInfo& group : teamGroups[team - 1]) {
 			if (!group.mobileObject) continue;
 			MobileGroup entry {team, group};
 			if (m_round->isTitan(group.mobileObject)) titans[group.mobileObject] = entry;
@@ -3544,15 +3608,7 @@ void HostedGame::trackSpawnGroups()
 		}
 	}
 	const auto nativeGroupActive = [&](int team, const game::GameWorld::SpawnGroupInfo& group) {
-		bool hasTeamPlayer = false;
-		bool active = false;
-		for (const game::GameWorld::PlayerInfo& player : players) {
-			if (player.team == team && !player.spectator) {
-				hasTeamPlayer = true;
-				active = active || m_round->spawnGroupAvailable(group.id, player.id);
-			}
-		}
-		return hasTeamPlayer ? active : group.available;
+		return humanGroupActive(*m_round, team, group, players);
 	};
 	for (auto it = m_squadSpawnGroups.begin(); it != m_squadSpawnGroups.end();) {
 		if (!squads.count(it->first)) {

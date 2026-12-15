@@ -317,9 +317,21 @@ public:
 	// Our soldier's jump hold as the prediction has it; false: none.
 	std::function<bool()> ownJumpHold;
 	bool soldierJumpHold() const override { return ownJumpHold && ownJumpHold(); }
-	// The spawn group the local player asked for (6/6), -1 none.
+	// The spawn group the local player asked for (6/6), -1 none, and which
+	// arrival of a group under that id it was (RemoteWorld::spawnGroupArrival).
 	int chosenSpawn = -1;
 	int chosenSpawnMarker = -1;
+	uint32_t chosenSpawnArrival = 0;
+	// Picks a received group (the map's click): false, and no change, when
+	// the server sent no group of that id.
+	bool chooseSpawn(int group);
+	// Drops the pick once its group is gone: removed (RemoveSpawnGroup), or
+	// its compact id now another group's (a later mobile group takes the
+	// 0xc0.. id, and its netId with it), so F3 never sends the new one;
+	// spawnPickLost then keeps the screen open (as a pick the server no
+	// longer has, joinedSpawnPickCanSubmit) until the next pick.
+	void forgetGoneSpawnChoice();
+	bool spawnPickLost = false;
 	bool requestedSpawn = false;
 	// Our soldier's ability battery as the prediction has it (the control
 	// record's, filled between records); false: none.

@@ -121,6 +121,10 @@ public:
 	// first; else one a call of update(). update() returns false at the end.
 	void playCapture(std::vector<CaptureRecord> records, bool paced, const GameClientOptions& options = {});
 	bool playingCapture() const { return m_replay; }
+	// A demo or a capture replay ran out (update() ended it, no server
+	// did): the original's demo end (0x004b52e0 with no connection: event
+	// 8) raises no activate reason, so no menu message.
+	bool playbackEnded() const { return m_playbackEnded; }
 	// A replay stays connected at the recording's end (to look at its end:
 	// the state stays as the last datagram left it) rather than ending.
 	bool holdCaptureEnd = false;
@@ -337,6 +341,7 @@ private:
 	void handlePayload(const std::vector<uint8_t>& payload, unsigned lengthBits = kGhostStateLengthBits);
 	std::function<int(std::vector<uint8_t>&)> m_demo;
 	bool m_replay = false, m_replayPaced = false;
+	bool m_playbackEnded = false;
 	std::vector<CaptureRecord> m_replayRecords;
 	size_t m_replayNext = 0;
 	std::chrono::steady_clock::time_point m_replayStart;

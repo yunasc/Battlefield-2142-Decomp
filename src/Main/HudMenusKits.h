@@ -137,7 +137,7 @@ public:
 		bool available = false;
 		bool fieldUnlocked = false;
 		bool active = false;
-		bool passive = false; // container Ability with no carried itemIndex (not draggable into equipment slots)
+		bool passive = false; // a kit branch (row 1/2) container with an Ability: Show 0, not draggable
 		std::string container; // the ItemContainer (empty for row 0)
 		std::string icon, abilityIcon, picture, description;
 	};

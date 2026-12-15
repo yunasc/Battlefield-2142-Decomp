@@ -2663,6 +2663,23 @@ std::vector<physics::Vec3> BotManager::groundWay(const physics::Vec3& from, cons
 		}
 		return true;
 	};
+	// The standing vehicles a soldier on foot turns away from (groundReach: at rest on the ground), but
+	// not one `to` is by (a vehicle to enter or repair).
+	std::vector<std::pair<physics::Vec3, float>> standing;
+	for (const GameWorld::VehicleInfo& v : m_vehicles) {
+		const float reach = groundReach(v);
+		if (reach > 0 && horizontal(v.position - to) >= reach) {
+			standing.push_back({v.position, reach});
+		}
+	}
+	const auto avoided = [&](const physics::Vec3& p) {
+		for (const auto& [at, reach] : standing) {
+			if (horizontal(p - at) < reach) {
+				return true;
+			}
+		}
+		return false;
+	};
 	const size_t cells = static_cast<size_t>(w) * static_cast<size_t>(h);
 	std::vector<float> cost(cells, kInfinity);
 	std::vector<int> cameFrom(cells, -1);
@@ -2694,7 +2711,8 @@ std::vector<physics::Vec3> BotManager::groundWay(const physics::Vec3& from, cons
 				}
 				const int n = z * w + x;
 				const physics::Vec3 there = cellAt(n);
-				const float step = cost[static_cast<size_t>(c)] + std::sqrt(physics::lengthSquared(there - here));
+				const float step = cost[static_cast<size_t>(c)] + std::sqrt(physics::lengthSquared(there - here))
+					+ (avoided(there) ? kGroundAvoidCost : 0.0f);
 				if (closed[static_cast<size_t>(n)] || step >= cost[static_cast<size_t>(n)]) {
 					continue;
 				}
@@ -2735,6 +2753,18 @@ std::vector<physics::Vec3> BotManager::groundWay(const physics::Vec3& from, cons
 		way.insert(way.begin(), cellAt(c));
 	}
 	return way;
+}
+
+std::vector<std::array<int64_t, 3>> BotManager::groundStanding() const
+{
+	const auto cell = [](float v) { return static_cast<int64_t>(std::floor(v / 4)); };
+	std::vector<std::array<int64_t, 3>> standing;
+	for (const GameWorld::VehicleInfo& v : m_vehicles) {
+		if (groundReach(v) > 0) {
+			standing.push_back({v.object, cell(v.position.x), cell(v.position.z)});
+		}
+	}
+	return standing;
 }
 
 bool BotManager::groundWalk(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& to, physics::Vec3& meshTo,
@@ -2797,6 +2827,11 @@ bool BotManager::groundWalk(Bot& bot, const GameWorld::PlayerInfo& self, const p
 		// After a search found nothing the next is made on the other grid (offset), then back.
 		const bool offset = bot.groundFailures % 2 == 1;
 		const GroundKey key {cell(self.position.x), cell(self.position.z), cell(to.x), cell(to.z), goalOn, offset};
+		std::vector<std::array<int64_t, 3>> standing = groundStanding();
+		if (standing != m_groundStanding) {
+			m_groundWays.clear();
+			m_groundStanding = std::move(standing);
+		}
 		const auto known = m_groundWays.find(key);
 		// A way kept for this start and goal, unless it is the one the bot got stuck on (none kept is
 		// none again from the same cell).

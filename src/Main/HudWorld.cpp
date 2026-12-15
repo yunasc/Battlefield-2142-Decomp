@@ -401,6 +401,31 @@ std::vector<int> RemoteHudWorld::spawnablePoints(int team) const
 	return out;
 }
 
+bool RemoteHudWorld::chooseSpawn(int group)
+{
+	const net::SpawnGroupInfo* received = m_world.spawnGroup(group);
+	if (!received) {
+		return false;
+	}
+	chosenSpawn = chosenSpawnMarker = group;
+	chosenSpawnArrival = m_world.spawnGroupArrival(group);
+	spawnPickLost = false;
+	return true;
+}
+
+void RemoteHudWorld::forgetGoneSpawnChoice()
+{
+	if (chosenSpawnMarker < 0 && chosenSpawn < 0) {
+		return;
+	}
+	const int group = chosenSpawnMarker >= 0 ? chosenSpawnMarker : chosenSpawn;
+	if (!m_world.spawnGroup(group) || m_world.spawnGroupArrival(group) != chosenSpawnArrival) {
+		chosenSpawn = chosenSpawnMarker = -1;
+		chosenSpawnArrival = 0;
+		spawnPickLost = true;
+	}
+}
+
 std::vector<HudWorld::SpawnGroupInfo> RemoteHudWorld::spawnGroups() const
 {
 	std::vector<HudWorld::SpawnGroupInfo> out;

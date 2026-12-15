@@ -25,6 +25,7 @@
 #include "World/WorldConsole.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -107,6 +108,10 @@ struct BotManagerTestAccess {
 		SoldierInput input;
 		manager.drive(b, self, b.goal, b.followId, 1.0f / 30, input);
 	}
+	static std::vector<physics::Vec3> groundWay(const BotManager& manager, const physics::Vec3& from, const physics::Vec3& to) {
+		return manager.groundWay(from, to, false, 0);
+	}
+	static std::vector<std::array<int64_t, 3>> groundStanding(const BotManager& manager) { return manager.groundStanding(); }
 };
 }
 
@@ -8139,4 +8144,59 @@ TEST(Director_KillsTravelsFromTheDeathViewToTheKiller)
 		CHECK(away < 2.5f && director.firstPersonShown() && !director.hidden().empty());
 		(void)c;
 	}
+}
+
+// The ground grid (enhanced.botOffMesh) costs the cells within a standing vehicle's avoidReach (a wreck, one
+// shut down or one below 30 %) and drops its kept ways when those vehicles change. A damaged aircraft still in
+// the air is no such vehicle: flying over the way at 60 m it neither moves the way nor, as it crosses the
+// grid's cells, changes the standing list that drops the kept ways. Nor does one hovering slowly high up; at
+// rest on the ground it does both.
+TEST(Bots_OffMeshGroundWayIgnoresAircraftInFlight)
+{
+	Field field;
+	game::BotSettings settings;
+	game::BotManager bots(*field.world, settings);
+	using Access = game::BotManagerTestAccess;
+	const physics::Vec3 from {-30, 0, 0.5f}, to {30, 0, 0.5f};
+	const auto wreck = [](uint32_t id, const physics::Vec3& at, const physics::Vec3& velocity) {
+		game::GameWorld::VehicleInfo v {};
+		v.object = id;
+		v.position = at;
+		v.velocity = velocity;
+		v.working = false; // a wreck: avoidReach whatever its health
+		v.forward = {0, 0, 1};
+		v.right = {1, 0, 0};
+		v.boxMin = {-3, -1.5f, -5};
+		v.boxMax = {3, 1.5f, 5};
+		return v;
+	};
+	const auto through = [](const std::vector<physics::Vec3>& way, const physics::Vec3& at) {
+		float nearest = 1e9f;
+		for (const auto& p : way) nearest = std::min(nearest, std::hypot(p.x - at.x, p.z - at.z));
+		return nearest;
+	};
+	Access::vehicles(bots, {});
+	const auto open = Access::groundWay(bots, from, to);
+	CHECK(!open.empty());
+	CHECK(through(open, {0, 0, 0}) < 4); // straight across the middle
+
+	// On the ground, at rest: the way goes round it, and it is on the standing list.
+	Access::vehicles(bots, {wreck(901, {0, 1.5f, 0}, {})});
+	const auto round = Access::groundWay(bots, from, to);
+	std::fprintf(stderr, "  open way %zu cells, round a grounded wreck %zu (nearest %.1f m)\n", open.size(), round.size(), through(round, {0, 0, 0}));
+	CHECK(!round.empty() && through(round, {0, 0, 0}) > 8);
+	CHECK(Access::groundStanding(bots).size() == 1);
+
+	// In flight, 60 m up at 30 m/s across the way, or hovering there: the same way as with none, and off the list.
+	for (const physics::Vec3& velocity : {physics::Vec3 {30, 0, 0}, physics::Vec3 {0.2f, 0, 0}}) {
+		for (const float x : {-20.0f, -10.0f, 0.0f, 10.0f, 20.0f}) {
+			Access::vehicles(bots, {wreck(902, {x, 60, 0}, velocity)});
+			CHECK(Access::groundStanding(bots).empty());
+			const auto way = Access::groundWay(bots, from, to);
+			CHECK(way.size() == open.size() && through(way, {0, 0, 0}) < 4);
+		}
+	}
+	// Low but still moving (taking off, or sliding to a stop): not yet standing.
+	Access::vehicles(bots, {wreck(903, {0, 2, 0}, {0, 3, 0})});
+	CHECK(Access::groundStanding(bots).empty());
 }

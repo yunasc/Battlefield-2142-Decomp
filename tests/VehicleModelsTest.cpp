@@ -1999,6 +1999,86 @@ TEST(Vehicles_BotGunshipPilotHuntsWithEnhancedPilots)
 	}
 }
 
+// enhanced.botPilots (Bots.cpp fly, not retail): a bot transport pilot 120 m up, its plan
+// a waypoint's hover height 25 m over the ground, comes down pressing S (the collective
+// down) in some 16 s; the transports' regulateVerticalPos (on PIThrottle) otherwise holds
+// them at 0, so retail's pilot (the switch off), which only lets the collective go
+// (PIThrottle clamped to 0..1, AIDLL 0x100e4130), sinks some 1 m/s. With S it holds its
+// height after, not going under it.
+TEST(Vehicles_BotPilotsTransportPressesDownToSink)
+{
+	if (!gameDir()) return;
+	for (const char* name : {"as_at", "eu_at"}) {
+		float down[2] = {}, to30[2] = {99, 99}, lowest[2] = {}, after20[2] = {};
+		for (const bool enhanced : {false, true}) {
+			Garage g(gameDir());
+			if (!g.loaded) return;
+			game::BotSettings settings;
+			static const bool on = true;
+			settings.enhanced = &on;
+			settings.botPilots = &enhanced;
+			game::registerBotConsoleMethods(g.console, settings);
+			std::string out;
+			CHECK(g.console.run("AI/AIBehaviours.ai", {}, out));
+			CHECK(g.console.run("AI/AIDefault.ai", {}, out));
+			for (const std::string& script : world::templateScripts(g.files, "Objects/", true)) {
+				if (script.size() > 3 && script.compare(script.size() - 3, 3, ".ai") == 0) g.console.run(script, {}, out);
+			}
+			const uint32_t v = g.start(name, {0, 4, 6});
+			const int bot = g.world->addPlayer("Pilot", 2, true);
+			CHECK(g.world->spawnSoldier(bot));
+			game::GameWorld::PlayerInfo info;
+			g.world->playerInfo(bot, info);
+			const physics::Vec3 at = g.position(v);
+			for (float r = 0; r <= 6 && info.vehicle != v; r += 1.5f) {
+				for (int k = 0; k < 8 && info.vehicle != v; ++k) {
+					g.world->setSoldierPosition(info.soldier, {at.x + r * std::sin(k * 0.785f), at.y - 1, at.z + r * std::cos(k * 0.785f)});
+					game::SoldierInput use;
+					use.use = true;
+					g.world->setInput(bot, use);
+					g.world->tick(1 / 30.0f);
+					g.world->setInput(bot, {});
+					g.world->tick(1 / 30.0f);
+					g.world->playerInfo(bot, info);
+				}
+			}
+			CHECK(info.vehicle == v && info.seat == 0);
+			if (info.vehicle != v) continue;
+			// Lifted to 120 m, held there level, then the bot's.
+			for (int tick = 0; tick < 30 * 30 && g.position(v).y < 120; ++tick) {
+				g.world->setBodyVelocity(v, {0, 10, 0});
+				g.world->tick(1 / 30.0f);
+			}
+			g.world->setBodyVelocity(v, {});
+			CHECK(g.position(v).y >= 120);
+			const float top = g.position(v).y;
+			game::BotManager bots(*g.world, settings);
+			down[enhanced] = 99;
+			lowest[enhanced] = 1e9f;
+			std::map<std::string, int> states;
+			for (int tick = 0; tick < 30 * 40; ++tick) {
+				bots.update(1 / 30.0f);
+				g.world->setInput(bot, bots.lastInputFor(bot));
+				g.world->tick(1 / 30.0f);
+				g.world->setInput(bot, {});
+				const float y = g.position(v).y;
+				++states[bots.flyState(bot)];
+				if (down[enhanced] > 98 && y < 35) down[enhanced] = tick / 30.0f;
+				if (to30[enhanced] > 98 && y < 30) to30[enhanced] = tick / 30.0f;
+				if (down[enhanced] < 98) lowest[enhanced] = std::min(lowest[enhanced], y);
+				if (tick == 30 * 20) after20[enhanced] = y;
+			}
+			CHECK(top < 125);
+			CHECK(states["plan waypoint"] + states["hover"] > 30 * 35); // the bot's own flight to its hover height
+		}
+		std::fprintf(stderr, "  %s: 120 m to 35 m in %.1f s with S, to 30 m in %.1f s (without: %.0f m after 20 s, 35 m in %.1f s), lowest %.1f m\n", name, down[1], to30[1], after20[0], down[0], lowest[1]);
+		CHECK(down[1] < 20); // 16.5 s
+		CHECK(down[0] > 40); // some 1 m/s: never within the 40 s
+		CHECK(after20[0] > 90);
+		CHECK(lowest[1] > 15); // and holds its height after
+	}
+}
+
 TEST(Vehicles_GunshipEmpShutdownSound)
 {
 	if (!gameDir()) return;

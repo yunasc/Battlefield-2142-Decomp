@@ -3901,14 +3901,28 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	}
 	const bool armed = m_settings.plugin(rootAi, "Armament") != nullptr;
 	// The enhanced flight (not retail): S to sink, only where the vehicle's
-	// regulateVerticalPos holds it at PIThrottle 0 (the transports: 120 m to
-	// 30 m in 14 s, never without; the gunships sink at 0, 18 s, and with S
-	// held 120 m: VehicleModelsTest), and out of other aircraft's way
-	// (BotsPilot.cpp avoidAircraft), not while held or parked on a deck.
+	// regulateVerticalPosInput is PIThrottle (the transports: 120 m to 30 m in
+	// 14 s, never without; the gunships sink at 0, 18 s, and with S held 120
+	// m: VehicleModelsTest; a bot transport down to its 25 m hover height in
+	// some 16 s, Vehicles_BotPilotsTransportPressesDownToSink), and out of
+	// other aircraft's way (BotsPilot.cpp avoidAircraft), not while held or
+	// parked on a deck. holdHeight presses S only while the hull rises
+	// faster than it wants (wantVy under v.y): to sink to a height below
+	// it, never on the way up, and holding level only against a rise the
+	// regulator already opposes. Held (titan hold) or in the take-off wait
+	// the collective is let go below, parked the pilot is reset.
 	if (m_settings.pilotsHunt() || m_settings.titanPlay()) {
 		const world::Object* object = m_world.objects().find(vehicle->object);
 		const world::ObjectTemplate* t = object ? object->objectTemplate() : nullptr;
+		const auto regulates = [t] {
+			if (!t) {
+				return false;
+			}
+			const auto it = t->settings().find("regulateVerticalPosInput");
+			return it != t->settings().end() && it->second == "PIThrottle";
+		};
 		const bool flying = titanMode == 0 || titanMode == 2 || titanMode == 4; // not held or parked on a deck
+		sense.descend = flying && self.seat == 0 && regulates();
 		sense.climb = flying && self.seat == 0 && bot.heli.airborne && hag > 10 ? avoidAircraft(bot, *vehicle) : 0.0f;
 	}
 	if (m_stats) {
@@ -3937,7 +3951,7 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	const bool hunting = evading || (own && hunt(bot, self, *vehicle, pilot, rootAi, dt, seconds, input));
 	if (breaking) {
 		bot.flyState = "break off";
-		pilot.flyTo(toAi(at + bot.airBreak * 150.0f + physics::Vec3 {0, sense.climb, 0}), 25);
+		pilot.flyTo(toAi(at + bot.airBreak * 150.0f), 25); // holdHeight adds sense.climb itself
 	} else if (hunting) {
 		bot.heliPlanned = false; // the plans start afresh after the hunt
 	} else if (titanMode == 2 || titanMode == 4) {
@@ -6739,6 +6753,31 @@ float BotManager::runOverUrgency(Bot& bot, const GameWorld::PlayerInfo& self)
 //     0x006660e0: ticks x 1/30 s): the first 5 s of the level. Here the
 //     bot manager's clock, from its start.
 constexpr float kAvoidSizeFactor = 0;
+float BotManager::avoidReach(const GameWorld::VehicleInfo& v) const
+{
+	if (healthOf(v.object) >= 0.3f && v.working) {
+		return 0;
+	}
+	const float radius = vehicleBox(v).radius;
+	return std::max(radius, std::min(10.0f, radius + 4));
+}
+
+float BotManager::groundReach(const GameWorld::VehicleInfo& v) const
+{
+	const float reach = avoidReach(v);
+	if (reach <= 0 || physics::lengthSquared(v.velocity) >= 1) {
+		return 0;
+	}
+	// Its box's bottom (the hull as it stands, near enough for one on its wheels or its side).
+	const physics::Vec3 bottom = v.position + physics::Vec3 {0, std::min(0.0f, v.boxMin.y), 0};
+	if (bottom.y - m_world.terrainHeight(bottom.x, bottom.z) <= kGroundStandHeight) {
+		return reach;
+	}
+	// On a deck, a roof or a bridge: something under it within that height.
+	const physics::Vec3 up {0, 0.5f, 0}, down {0, kGroundStandHeight, 0};
+	return m_world.lineOfSight(bottom + up, bottom - down, v.object) ? 0.0f : reach;
+}
+
 float BotManager::avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float weight)
 {
 	if (self.vehicle) {
@@ -6764,10 +6803,8 @@ float BotManager::avoidUrgency(Bot& bot, const GameWorld::PlayerInfo& self, floa
 		physics::Vec3 vrel = v.velocity - myVelocity;
 		vrel.y = 0;
 		const float distance = std::sqrt(horizontal2(rel));
-		const bool moving = healthOf(v.object) >= 0.3f && v.working;
 		const float kVehicleRadius = vehicleBox(v).radius;
-		if (!moving) {
-			const float reach = std::max(kVehicleRadius, std::min(10.0f, kVehicleRadius + 4));
+		if (const float reach = avoidReach(v); reach > 0) {
 			if (distance < reach) {
 				sum += 100;
 				if (100 > best) {
@@ -7169,12 +7206,25 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	const int aimTarget = hasTarget ? bot.target : -1;
 	const bool aimTargetChanged = freshAim && aimTarget != bot.lastAimTarget;
 	bot.lastAimTarget = aimTarget;
+	// The lead's rates. At a target (MouseTurretAimAt, 0x1008e940): the
+	// turn between the last solved direction (the aim object's slot 0x30,
+	// 0x100d99e0, read before the solve) and this one (0x100a8970 /
+	// 0x100a89a0 over 0x100a8710), over the elapsed time. Directions, each
+	// from the gun where it was solved: the shooter's own motion turns
+	// them, and a target kept at one bearing gives none. The last point
+	// seen from the new eye turned by the shooter's step instead, so a bot
+	// walking aside to its order spot (the fire plan's walk, throttle and
+	// strafe against the aim) lagged its aim behind a target abreast and
+	// never fired. The looks without a target keep the point (LookAt,
+	// 0x1008e6e0, rates the change of its own errors; not rewritten).
 	float wy = 0, wp = 0;
-	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(bot.lastAimPoint) > 0) {
-		wy = angleBetween(yawOf(bot.lastAimPoint), wantYaw) * kRadians / seconds;
-		wp = (wantPitch - pitchOf(bot.lastAimPoint)) * kRadians / seconds;
+	const physics::Vec3 lastAim = hasTarget ? eye + bot.lastAimDirection : bot.lastAimPoint;
+	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(hasTarget ? bot.lastAimDirection : bot.lastAimPoint) > 0) {
+		wy = angleBetween(yawOf(lastAim), wantYaw) * kRadians / seconds;
+		wp = (wantPitch - pitchOf(lastAim)) * kRadians / seconds;
 	}
 	bot.lastAimPoint = want;
+	bot.lastAimDirection = want - eye;
 	bot.pitchErrors[static_cast<size_t>(bot.pitchErrorCount++ % 10)] = ep;
 	float average = 0;
 	const int n = std::min(bot.pitchErrorCount, 10);
@@ -7751,11 +7801,13 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 			// the plan's: the aim controller's state stays the target's.
 			const float pitch = bot.pitch, yawError = bot.yawError, pitchError = bot.pitchError;
 			const physics::Vec3 aimPoint = bot.lastAimPoint;
+			const physics::Vec3 aimDirection = bot.lastAimDirection;
 			steer(bot, self, bot.orderSpot, 450000 + bot.goalOrder, seconds, input);
 			bot.pitch = pitch;
 			bot.yawError = yawError;
 			bot.pitchError = pitchError;
 			bot.lastAimPoint = aimPoint;
+			bot.lastAimDirection = aimDirection;
 			// The walk goes by throttle and strafe against the aim's look
 			// (steer, the plan's own steering statement 0x100cd3b0).
 			input.turn = 0;
@@ -8435,6 +8487,7 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	// last errors (+0x18 / +0x1c) and no lead: the plan's aim keeps its
 	// errors, aim point and pitch history, or its derivative and bias read
 	// the walk's look.
+	const physics::Vec3 aimDirection = bot.lastAimDirection;
 	const physics::Vec3 aimPoint = bot.lastAimPoint;
 	const int aimTarget = bot.lastAimTarget;
 	const float yawError = bot.yawError, pitchError = bot.pitchError;
@@ -8443,6 +8496,7 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	aim(bot, self, eye + d * 5.0f, {}, false, {}, input, seconds);
 	bot.lastAimPoint = aimPoint;
 	bot.lastAimTarget = aimTarget;
+	bot.lastAimDirection = aimDirection;
 	bot.yawError = yawError;
 	bot.pitchError = pitchError;
 	bot.pitchErrors = pitchErrors;

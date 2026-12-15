@@ -2,7 +2,8 @@
 // RtGpu.h: rtao.comp, bma_sample.comp, bma_map.comp) against the CPU
 // reference (RtAo.h) on the synthetic game-like scenes: the same AO, pixel
 // for pixel but for rounding at a few ray-triangle edges. Skipped where no
-// GPU device can be made (a headless machine without Vulkan or Metal).
+// GPU device can be made (a headless machine without Vulkan or Metal) or it
+// can build no compute pipeline (Metal without its shader compiler).
 #include "Render/Enhanced/RayTracing/RtGpu.h"
 #include "Render/Enhanced/RayTracing/RtTestScenes.h"
 #include "TestMain.h"
@@ -14,11 +15,46 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
 using namespace dice::hfe::render;
 using namespace dice::hfe::render::rt;
+
+namespace {
+
+// Whether the device can build a compute pipeline at all. Metal takes the
+// shaders as MSL source, compiled when the pipeline is made; where that
+// compiler can't run (a sandbox without the Metal compiler service) no
+// compute pipeline can be made, and the tests skip rather than fail. A
+// trivial kernel is the probe, so a real error in this mode's shaders still
+// fails. SPIR-V needs no compiler here: never a skip on Vulkan.
+bool computeAvailable(SDL_GPUDevice* device, std::string& error)
+{
+	const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
+	if ((formats & SDL_GPU_SHADERFORMAT_SPIRV) || !(formats & SDL_GPU_SHADERFORMAT_MSL)) {
+		return true;
+	}
+	static const char kProbe[] = "#include <metal_stdlib>\n"
+								 "using namespace metal;\n"
+								 "kernel void main0(uint3 id [[thread_position_in_grid]]) {}\n";
+	SDL_GPUComputePipelineCreateInfo info {};
+	info.format = SDL_GPU_SHADERFORMAT_MSL;
+	info.code = reinterpret_cast<const Uint8*>(kProbe);
+	info.code_size = sizeof kProbe - 1;
+	info.entrypoint = "main0";
+	info.threadcount_x = info.threadcount_y = info.threadcount_z = 1;
+	SDL_GPUComputePipeline* probe = SDL_CreateGPUComputePipeline(device, &info);
+	if (!probe) {
+		error = *SDL_GetError() ? SDL_GetError() : "MSL: a trivial kernel does not compile (no Metal shader compiler)";
+		return false;
+	}
+	SDL_ReleaseGPUComputePipeline(device, probe);
+	return true;
+}
+
+} // namespace
 
 TEST(RayTracing_GpuMatchesCpu)
 {
@@ -35,6 +71,13 @@ TEST(RayTracing_GpuMatchesCpu)
 	if (!device) {
 		std::fprintf(stderr, "  no GPU device: %s\n", SDL_GetError());
 		test::skipped() = true;
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		return;
+	}
+	if (std::string error; !computeAvailable(device, error)) {
+		std::fprintf(stderr, "  no compute pipelines: %s\n", error.c_str());
+		test::skipped() = true;
+		SDL_DestroyGPUDevice(device);
 		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 		return;
 	}
@@ -119,6 +162,13 @@ struct GpuFixture {
 		if (!device) {
 			std::fprintf(stderr, "  no GPU device: %s\n", SDL_GetError());
 			test::skipped() = true;
+			return;
+		}
+		if (std::string error; !computeAvailable(device, error)) {
+			std::fprintf(stderr, "  no compute pipelines: %s\n", error.c_str());
+			test::skipped() = true;
+			SDL_DestroyGPUDevice(device);
+			device = nullptr;
 			return;
 		}
 		SDL_GPUSamplerCreateInfo info {};

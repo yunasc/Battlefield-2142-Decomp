@@ -563,6 +563,15 @@ public:
 		}
 		return -1;
 	}
+	// Which arrival of a group this id names now (counting every
+	// CreateSpawnGroup of an id not held, 1 on), 0 none: the compact ids
+	// (a mobile group's 0xc0.., and with it its netId) come back for
+	// another group once one is removed.
+	uint32_t spawnGroupArrival(int compactId) const
+	{
+		const auto it = m_spawnGroupArrival.find(compactId);
+		return it == m_spawnGroupArrival.end() ? 0 : it->second;
+	}
 	const SpawnGroupInfo* spawnGroup(int compactId) const
 	{
 		const auto it = m_spawnGroups.find(compactId);
@@ -684,6 +693,8 @@ private:
 	PlayerInput m_input;
 	TeamNetState m_teamState;
 	std::map<int, SpawnGroupInfo> m_spawnGroups;
+	std::map<int, uint32_t> m_spawnGroupArrival; // by id: spawnGroupArrival
+	uint32_t m_spawnGroupArrivals = 0;
 	std::map<uint16_t, uint32_t> m_spawnGroupCreatedAfterTick;
 	std::map<uint16_t, uint32_t> m_spawnGroupLatestStateTick;
 	std::map<uint16_t, uint32_t> m_spawnGroupRetiredAtTick;

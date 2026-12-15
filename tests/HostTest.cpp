@@ -892,7 +892,9 @@ struct HostRange {
 	std::unique_ptr<dice::hfe::game::GameWorld> round;
 	dice::hfe::game::GameLogic logic;
 
-	HostRange()
+	// aiOnlyGroup: CP 2 also gets a second group (setGroup 1) of one
+	// onlyForAI point.
+	explicit HostRange(bool aiOnlyGroup = false)
 	{
 		templates.registerType(1, "ControlPoint");
 		templates.registerType(2, "SpawnPoint");
@@ -915,6 +917,12 @@ struct HostRange {
 		dice::hfe::world::ObjectTemplate* spawn = templates.create("SpawnPoint", "sp");
 		objects.create(spawn, {0, 0, 20}, {90, 0, 0})->setControlPointId(1);
 		objects.create(spawn, {0, 0, 0}, {0, 0, 0})->setControlPointId(2);
+		if (aiOnlyGroup) {
+			dice::hfe::world::ObjectTemplate* aiSpawn = templates.create("SpawnPoint", "sp_ai");
+			aiSpawn->settings()["setGroup"] = "1";
+			aiSpawn->settings()["setOnlyForAI"] = "1";
+			objects.create(aiSpawn, {0, 0, -40}, {0, 0, 0})->setControlPointId(2);
+		}
 		round = std::make_unique<dice::hfe::game::GameWorld>(templates, objects);
 		dice::hfe::physics::Ground ground;
 		ground.height = [](float x, float) { return 0.02f * x; }; // a gentle slope
@@ -1886,6 +1894,128 @@ TEST(NetHost_TitanMobileSpawnGroupsAndInteriorSelection)
 			}
 		}
 	}
+	client.disconnect();
+	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
+}
+
+// A group whose points are all onlyForAI goes to joined players with the
+// point flag set (retail's group +0x8e, 0x00634f10 / 0x00632e50), so it is
+// inactive for them although a bot on their team can spawn there.
+TEST(NetHost_AiOnlySpawnGroupIsInactiveForJoinedPlayers)
+{
+	HostRange range(true);
+	dice::hfe::game::GameWorld& round = *range.round;
+	round.autoRespawn = false;
+	round.setSpawnTime(0);
+	const int bot = round.addPlayer("AI-only spawner", 2, true);
+	int aiGroup = -1, humanGroup = -1;
+	for (const auto& group : round.spawnGroups(2)) {
+		if (group.controlPoint != 2) continue;
+		(group.aiOnly ? aiGroup : humanGroup) = group.id;
+	}
+	CHECK(aiGroup > 0 && humanGroup > 0);
+	CHECK(round.spawnGroupAvailable(aiGroup, bot)); // the bot can use it
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "AI-only group joiner";
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	const auto step = [&] {
+		client.update();
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int me = client.world().localPlayer();
+	dice::hfe::game::GameWorld::PlayerInfo info;
+	client.selectTeam(2);
+	CHECK(pumpUntil(step, [&] { return round.playerInfo(me, info) && info.team == 2; }));
+	CHECK(!round.spawnGroupAvailable(aiGroup, me));
+	for (int i = 0; i < 10; ++i) step();
+	const auto* ai = client.world().spawnGroup(aiGroup);
+	const auto* human = client.world().spawnGroup(humanGroup);
+	CHECK(ai != nullptr && human != nullptr);
+	if (!ai || !human) return;
+	CHECK(ai->pointFlag && !ai->active);
+	CHECK(!human->pointFlag && human->active);
+	client.disconnect();
+	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
+}
+
+// The host's squad/vehicle/Titan ids (0xc0..0xff) and the round's own mobile
+// group ids share a range. A joined player's pick of one of the host's ids he
+// can't take (here another team's squad, whose id is the round's id for his
+// own Titan) is refused, not read as the round's id: he isn't put on a Titan.
+TEST(NetHost_UnmappedMobileSpawnGroupIdIsRefused)
+{
+	using namespace dice::hfe;
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	titantest::TitanLevel level(gameDir, "Suez_Canal", 48);
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::GameLogic logic;
+	logic.startRound();
+	level.world->setSpawnTime(0);
+	level.world->autoRespawn = false;
+	const auto titans = level.world->titans();
+	const auto pac = std::find_if(titans.begin(), titans.end(), [](const auto& titan) { return titan.team == 1; });
+	CHECK(pac != titans.end());
+	if (pac == titans.end()) return;
+	int roundId = -1;
+	for (const auto& group : level.world->spawnGroups(1)) {
+		if (group.mobileObject == pac->object) roundId = group.id;
+	}
+	CHECK(roundId >= 0xc0 && roundId <= 0xff);
+	if (roundId < 0xc0 || roundId > 0xff) return;
+	// The host hands out squad ids first: enough EU squads to cover the
+	// round's id for the PAC Titan.
+	for (int squad = 1; squad <= roundId - 0xc0 + 1; ++squad) {
+		const int leader = level.world->addPlayer("EU leader " + std::to_string(squad), 2, true);
+		CHECK(level.world->joinSquad(leader, squad));
+		CHECK(level.world->spawnSoldier(leader));
+	}
+	host::HostSetup setup;
+	setup.level = "Suez_Canal";
+	setup.gameMode = "gpm_ti";
+	setup.gamePort = setup.queryPort = 0;
+	host::HostedGame hosted(*level.world, logic, level.templates, setup);
+	CHECK(hosted.start());
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Stale group pick";
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	int rejected = 0;
+	client.onEvent = [&rejected](const net::GameEvent& e) {
+		net::PostRemoteInfo post;
+		rejected += net::parsePostRemote(e, post) && post.category == net::kMsgNetworkCategory
+			&& post.id == net::kNeSelectSpawnGroup;
+	};
+	const auto step = [&] {
+		client.update();
+		hosted.tick();
+		level.world->tick(1.0f / 30);
+	};
+	CHECK(pumpUntil(step, [&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int player = client.world().localPlayer();
+	client.selectTeam(1);
+	game::GameWorld::PlayerInfo info;
+	CHECK(pumpUntil(step, [&] { return level.world->playerInfo(player, info) && info.team == 1; }));
+	CHECK(pumpUntil(step, [&] {
+		const auto* group = client.world().spawnGroup(roundId);
+		return group && group->team == 2 && group->squad > 0;
+	})); // on the wire the id is an EU squad's
+	client.selectSpawnGroup(roundId);
+	CHECK(pumpUntil(step, [&] { return rejected == 1; }));
+	for (int i = 0; i < 60; ++i) step();
+	CHECK(level.world->playerInfo(player, info) && !info.alive);
+	CHECK(level.world->spawnGroupChoice(player) != roundId);
 	client.disconnect();
 	CHECK(pumpUntil(step, [&] { return hosted.clientCount() == 0; }));
 }
@@ -4350,6 +4480,45 @@ TEST(Host_JoinedSpawnMarkersUseTheGroupMapBytes)
 	}
 }
 
+// A joined spawn pick goes with its group: removed, or its mobile compact id
+// (and with it its netId) taken by a later group, F3 must not send the new
+// group; the screen then stays open until the next pick (spawnPickLost).
+TEST(Host_JoinedSpawnPickForgetsItsGoneGroup)
+{
+	net::RemoteWorld world;
+	dice::hfe::world::ObjectTemplateManager templates;
+	dice::hfe::world::ObjectManager objects;
+	dice::hfe::game::GameWorld round(templates, objects);
+	std::map<uint16_t, uint32_t> ghostObjects;
+	host::RemoteHudWorld hud(world, round, ghostObjects);
+	net::SpawnGroupInfo apc;
+	apc.id = 0xc0;
+	apc.team = 1;
+	apc.hasPoints = true;
+	apc.netId = net::spawnGroupNetId(0xc0);
+	CHECK(!hud.chooseSpawn(0xc0)); // not received
+	CHECK(hud.chosenSpawnMarker == -1);
+	world.apply(net::makeCreateSpawnGroup(apc));
+	CHECK(hud.chooseSpawn(0xc0) && hud.chosenSpawnMarker == 0xc0 && hud.chosenSpawn == 0xc0 && !hud.spawnPickLost);
+	// A create of the id the group holds keeps the pick.
+	apc.mapX = 40;
+	world.apply(net::makeCreateSpawnGroup(apc));
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == 0xc0 && !hud.spawnPickLost);
+	// Removed, and another APC's group made under the same id before the
+	// next frame: the same id and netId, another group.
+	world.apply(net::makeRemoveSpawnGroup(0xc0, apc.netId));
+	world.apply(net::makeCreateSpawnGroup(apc));
+	CHECK(world.spawnGroup(0xc0) && world.spawnGroup(0xc0)->netId == apc.netId);
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == -1 && hud.chosenSpawn == -1 && hud.spawnPickLost);
+	// A new pick, then its group removed.
+	CHECK(hud.chooseSpawn(0xc0) && !hud.spawnPickLost);
+	world.apply(net::makeRemoveSpawnGroup(0xc0, apc.netId));
+	hud.forgetGoneSpawnChoice();
+	CHECK(hud.chosenSpawnMarker == -1 && hud.spawnPickLost);
+}
+
 // A joined client's round has no players: the ghosts' soldiers and kits
 // are objects with no body of their own. Neither is a static: T1's own
 // soldier at its spawn point stood inside its kit's weapons (57 contacts,
@@ -4502,7 +4671,7 @@ TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
 	CHECK(control.find("F+") != std::string::npos && std::abs(lastPitch - 75) < 0.01f);
 	std::deque<net::PlayerMove> drained = moves;
 	int folds = 0;
-	while (net::drainBacklog(drained, 3)) {
+	while (net::drainBacklog(drained, 3, 32)) {
 		++folds;
 	}
 	CHECK(folds > 0 && drained.size() + static_cast<size_t>(folds) == moves.size());
@@ -4513,13 +4682,13 @@ TEST(NetGame_DrainBacklogKeepsEveryPressAndChoice)
 	CHECK(std::abs(drainedTurn - turn) < 0.01f && std::abs(drainedPitch - lastPitch) < 0.01f);
 	// Each fold left the rest alone: nothing at or under `kept` folds.
 	std::deque<net::PlayerMove> three(moves.begin(), moves.begin() + 3);
-	CHECK(!net::drainBacklog(three, 3) && three.size() == 3);
+	CHECK(!net::drainBacklog(three, 3, 32) && three.size() == 3);
 	// A move asking nothing but a look folds before a held key's.
 	net::PlayerMove fire, look;
 	fire.setTrigger(net::kPIFire, true);
 	look.setAxis(net::kPIMouseLookX, 0.4f);
 	std::deque<net::PlayerMove> heldThenIdle {fire, fire, look, look};
-	CHECK(net::drainBacklog(heldThenIdle, 3) && heldThenIdle.size() == 3 && heldThenIdle[1].trigger(net::kPIFire)
+	CHECK(net::drainBacklog(heldThenIdle, 3, 32) && heldThenIdle.size() == 3 && heldThenIdle[1].trigger(net::kPIFire)
 		&& heldThenIdle[2].axes[net::kPIMouseLookX] == 80);
 }
 
@@ -4610,11 +4779,16 @@ TEST(NetHost_MoveBacklogKeepsEveryPressAndChoice)
 
 // A joined client's stalls (its process stopped, then its ticks caught up
 // in a burst): the host starves through the first, and the burst left past
-// kMoveCushion (6, 0.2 s) is drained, the 6 kept as a cushion. A second stall
-// of 5 ticks then starves no tick and the turning client's prediction isn't
-// corrected: with 3 kept (cfa254a) it starved 3 ticks, the host repeated the
-// last move's turn (0x004ac6ca) and the record snapped the look by them.
-TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
+// kMoveCushion (6, 0.2 s) is drained at once, the 6 kept as a cushion. A
+// second stall of 5 ticks soon after then starves no tick and the turning
+// client's prediction isn't corrected: with 3 kept (cfa254a) it starved 3
+// ticks, the host repeated the last move's turn (0x004ac6ca) and the record
+// snapped the look by them. The cushion isn't a delay for good (5de023e kept
+// 6 after any hitch, 0.2 s more for the rest of the round): a queue over
+// kMovesStanding (2) at every tick for 0.5 s has a move folded, so after the
+// second burst it is back to 2 within about 2 s, the host stepping each move
+// a tick after the client sent it, and starving no tick on the way down.
+TEST(NetHost_MoveCushionAbsorbsASecondShortStallThenDrains)
 {
 	HostRange range;
 	dice::hfe::game::GameWorld& round = *range.round;
@@ -4635,12 +4809,19 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		return t ? net::ghostTemplateFrom(range.templates, *t) : net::GhostTemplateNode {};
 	});
 	host::SoldierPrediction prediction(round);
-	client.onMoveSent = [&prediction](const net::PlayerMove& move) { prediction.step(move); };
+	int32_t lastSent = -1, lastStepped = -1;
+	client.onMoveSent = [&](const net::PlayerMove& move) {
+		prediction.step(move);
+		lastSent = move.index;
+	};
 	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
 	bool stepped = false, measuring = false;
 	int starved = 0;
 	float worstError = 0;
-	hosted.onMoveStepped = [&](int, int32_t, const dice::hfe::game::SoldierInput&) { stepped = true; };
+	hosted.onMoveStepped = [&](int, int32_t index, const dice::hfe::game::SoldierInput&) {
+		stepped = true;
+		lastStepped = index;
+	};
 	uint32_t records = 0;
 	dice::hfe::game::SoldierInput input;
 	const auto clientTick = [&] {
@@ -4698,7 +4879,7 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		step();
 	}
 	stall(9); // 0.3 s
-	for (int i = 0; i < 60; ++i) {
+	for (int i = 0; i < 10; ++i) { // under kStandingTicks: the cushion still 6
 		step();
 	}
 	measuring = true;
@@ -4710,6 +4891,77 @@ TEST(NetHost_MoveCushionAbsorbsASecondShortStall)
 		std::printf("second stall: host starved %d ticks, worst look correction %f degrees\n", starved, worstError);
 	}
 	CHECK(starved == 0 && worstError < 0.05f);
+	// The drain down to kMovesStanding: 4 folds 15 ticks apart from the burst.
+	for (int i = 0; i < 60; ++i) {
+		step();
+	}
+	int behindMost = 0;
+	for (int i = 0; i < 15; ++i) {
+		step();
+		behindMost = std::max(behindMost, lastSent - lastStepped);
+	}
+	if (starved || behindMost != 1) {
+		std::printf("drained: host starved %d ticks, stepped %d moves behind the client\n", starved, behindMost);
+	}
+	CHECK(starved == 0 && behindMost == 1);
+}
+
+// A client flooding the host with moves (ten a tick, as a speed hack would,
+// fire flipped each move so no two fold): the host's queue for it stays at
+// kMovesWaitingMost (32), the oldest dropped, so it neither grows the host's
+// memory nor its drain's search each tick, and the host steps the newest
+// moves at most 32 behind.
+TEST(NetHost_MoveFloodStaysBounded)
+{
+	HostRange range;
+	dice::hfe::game::GameWorld& round = *range.round;
+	host::HostSetup setup;
+	setup.level = "Range";
+	setup.gameMode = "gpm_cq";
+	setup.gamePort = 0;
+	setup.queryPort = 0;
+	host::HostedGame hosted(round, range.logic, range.templates, setup);
+	CHECK(hosted.start());
+
+	net::GameClient client;
+	net::GameClientOptions options;
+	options.playerName = "Flooder";
+	client.sendOnTicks = true;
+	int32_t lastSent = -1, lastStepped = -1;
+	client.onMoveSent = [&](const net::PlayerMove& move) { lastSent = move.index; };
+	hosted.onMoveStepped = [&](int, int32_t index, const dice::hfe::game::SoldierInput&) { lastStepped = index; };
+	CHECK(client.connect("127.0.0.1", hosted.gamePort(), options));
+	const auto hostTick = [&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the client's packets in (loopback)
+		hosted.tick();
+		round.tick(1.0f / 30);
+	};
+	CHECK(pumpUntil([&] { client.update(); hostTick(); },
+		[&] { return client.world().gameState() == 1 && client.world().localPlayer() >= 0; }, 6000));
+	const int player = client.world().localPlayer();
+	const int32_t floodStart = lastSent;
+	dice::hfe::game::SoldierInput input;
+	int behindMost = 0;
+	for (int tick = 0; tick < 150; ++tick) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1)); // the host's acknowledgement in
+		client.update();
+		for (int i = 0; i < 10; ++i) {
+			input.fire = !input.fire;
+			client.setInput(net::playerInputFrom(input));
+			client.simulatedTick();
+		}
+		hostTick();
+		if (tick >= 100) {
+			behindMost = std::max(behindMost, lastSent - lastStepped);
+		}
+	}
+	const size_t most = hosted.mostMovesWaiting(player);
+	if (lastSent - floodStart < 1000 || most != 32 || behindMost > 32 + 10) {
+		std::printf("flood: %d moves sent over 150 ticks, at most %zu waiting, stepped up to %d behind\n", lastSent - floodStart,
+			most, behindMost);
+	}
+	CHECK(lastSent - floodStart >= 1000); // the flood got through: far more moves than ticks
+	CHECK(most == 32 && behindMost <= 32 + 10); // the cap, and the ten sent since the host's last read
 }
 
 // The shipped sniper rifles' scopes fine-tune (zoom.useZoomFineTuning): the
