@@ -1224,6 +1224,9 @@ private:
 		int planTarget = -1;
 		int planSlot = 0;
 		physics::Vec3 lastAimPoint;
+		// The last solved direction (the aim object's +0x170, slot 0x30
+		// 0x100d99e0), from the gun where it was solved: the lead's rates.
+		physics::Vec3 lastAimDirection;
 		int lastAimTarget = -2; // derivative and lead history are local to an aim target
 		// The aim's ballistic lead (the aim object's solver record,
 		// 0x100d9a60 -> 0x100fa6f0).

@@ -7206,12 +7206,25 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	const int aimTarget = hasTarget ? bot.target : -1;
 	const bool aimTargetChanged = freshAim && aimTarget != bot.lastAimTarget;
 	bot.lastAimTarget = aimTarget;
+	// The lead's rates. At a target (MouseTurretAimAt, 0x1008e940): the
+	// turn between the last solved direction (the aim object's slot 0x30,
+	// 0x100d99e0, read before the solve) and this one (0x100a8970 /
+	// 0x100a89a0 over 0x100a8710), over the elapsed time. Directions, each
+	// from the gun where it was solved: the shooter's own motion turns
+	// them, and a target kept at one bearing gives none. The last point
+	// seen from the new eye turned by the shooter's step instead, so a bot
+	// walking aside to its order spot (the fire plan's walk, throttle and
+	// strafe against the aim) lagged its aim behind a target abreast and
+	// never fired. The looks without a target keep the point (LookAt,
+	// 0x1008e6e0, rates the change of its own errors; not rewritten).
 	float wy = 0, wp = 0;
-	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(bot.lastAimPoint) > 0) {
-		wy = angleBetween(yawOf(bot.lastAimPoint), wantYaw) * kRadians / seconds;
-		wp = (wantPitch - pitchOf(bot.lastAimPoint)) * kRadians / seconds;
+	const physics::Vec3 lastAim = hasTarget ? eye + bot.lastAimDirection : bot.lastAimPoint;
+	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(hasTarget ? bot.lastAimDirection : bot.lastAimPoint) > 0) {
+		wy = angleBetween(yawOf(lastAim), wantYaw) * kRadians / seconds;
+		wp = (wantPitch - pitchOf(lastAim)) * kRadians / seconds;
 	}
 	bot.lastAimPoint = want;
+	bot.lastAimDirection = want - eye;
 	bot.pitchErrors[static_cast<size_t>(bot.pitchErrorCount++ % 10)] = ep;
 	float average = 0;
 	const int n = std::min(bot.pitchErrorCount, 10);
@@ -7788,11 +7801,13 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 			// the plan's: the aim controller's state stays the target's.
 			const float pitch = bot.pitch, yawError = bot.yawError, pitchError = bot.pitchError;
 			const physics::Vec3 aimPoint = bot.lastAimPoint;
+			const physics::Vec3 aimDirection = bot.lastAimDirection;
 			steer(bot, self, bot.orderSpot, 450000 + bot.goalOrder, seconds, input);
 			bot.pitch = pitch;
 			bot.yawError = yawError;
 			bot.pitchError = pitchError;
 			bot.lastAimPoint = aimPoint;
+			bot.lastAimDirection = aimDirection;
 			// The walk goes by throttle and strafe against the aim's look
 			// (steer, the plan's own steering statement 0x100cd3b0).
 			input.turn = 0;
@@ -8472,6 +8487,7 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	// last errors (+0x18 / +0x1c) and no lead: the plan's aim keeps its
 	// errors, aim point and pitch history, or its derivative and bias read
 	// the walk's look.
+	const physics::Vec3 aimDirection = bot.lastAimDirection;
 	const physics::Vec3 aimPoint = bot.lastAimPoint;
 	const int aimTarget = bot.lastAimTarget;
 	const float yawError = bot.yawError, pitchError = bot.pitchError;
@@ -8480,6 +8496,7 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	aim(bot, self, eye + d * 5.0f, {}, false, {}, input, seconds);
 	bot.lastAimPoint = aimPoint;
 	bot.lastAimTarget = aimTarget;
+	bot.lastAimDirection = aimDirection;
 	bot.yawError = yawError;
 	bot.pitchError = pitchError;
 	bot.pitchErrors = pitchErrors;
