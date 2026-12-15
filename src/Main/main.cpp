@@ -10401,6 +10401,9 @@ int runGame(Options& options, Session& session)
 			std::printf("director: player %d spectates; %d bots play; following %s\n", local, bots.enabled() ? options.bots : 0,
 				game::director::policyName(options.directorSettings.policy));
 		}
+		// A soldier held for the countdown, his spawn confirmed for him (a
+		// scripted run has no DONE): the viewer requests it once it asks for one.
+		bool heldSpawnConfirmed = false;
 		if (options.playTeam != 0 && !options.director) {
 			// The soldier's chosen unlocks (every unlock is owned anyway).
 			if (session.menuBindings) {
@@ -10410,9 +10413,10 @@ int runGame(Options& options, Session& session)
 				round.localPlayerUnlocks = stats::containersFor(stats::unlockContainers(templates), session.menuBindings->soldierUnlocks());
 				round.localPlayerOwned = round.localPlayerUnlocks;
 			}
+			const bool scripted = dice::main::scriptedRun(!options.remoteActions.empty(), !options.inputScript.empty(),
+				!options.menuScript.empty(), !options.hudClicks.empty(), !options.console.empty());
 			const bool enterDeploymentFirst = options.view && options.drive.empty() && options.simulate == 0 && !hosted
-				&& (options.spawnScreen || (options.screenshot.empty() && options.actions.empty() && options.remoteActions.empty()
-					&& options.inputScript.empty() && options.menuScript.empty() && options.hudClicks.empty() && options.console.empty())) && options.kit.empty();
+				&& (options.spawnScreen || (options.screenshot.empty() && options.actions.empty() && !scripted)) && options.kit.empty();
 			if (enterDeploymentFirst) {
 				round.joinPlayer(options.playTeam);
 			}
@@ -10432,8 +10436,10 @@ int runGame(Options& options, Session& session)
 				round.holdSpawn(round.joinPlayer(options.playTeam), heldFor);
 			}
 			// In the window his spawn wants deployment's Done (the viewer's
-			// requireSpawnConfirmation), as a local round's first deployment.
-			const bool deployHeld = heldFor > 0 && options.simulate == 0;
+			// requireSpawnConfirmation), as a local round's first deployment;
+			// a scripted run's is confirmed for it, and spawns as the round starts.
+			const bool deployHeld = dice::main::heldOnDeployment(heldFor > 0, options.simulate != 0, scripted, options.spawnScreen);
+			heldSpawnConfirmed = heldFor > 0 && !deployHeld;
 			const world::Object* player = enterDeploymentFirst || heldFor > 0 ? nullptr : round.spawnPlayer(options.playTeam);
 			if ((player || heldFor > 0) && !options.kit.empty()) {
 				// --kit: the kit of the team's list, taken as the spawn screen's
@@ -10467,11 +10473,12 @@ int runGame(Options& options, Session& session)
 				if (!name.empty()) {
 					round.setPlayerName(round.localPlayer(), name);
 				}
-				if (enterDeploymentFirst || deployHeld) {
+				if (enterDeploymentFirst || (heldFor > 0 && options.simulate == 0)) {
 					const std::vector<int> points = round.spawnablePoints(options.playTeam);
 					round.setSpawnChoice(round.localPlayer(), points.empty() ? -1 : points.front());
 				}
-				g_initialDeploymentPending = enterDeploymentFirst || deployHeld;
+				// Yet to spawn: no killed lines while he waits (killedInfoShown).
+				g_initialDeploymentPending = enterDeploymentFirst || (heldFor > 0 && options.simulate == 0);
 				if (enterDeploymentFirst || deployHeld) {
 					std::printf("player joined team %d; awaiting initial deployment (player %d)\n", options.playTeam, round.localPlayer());
 				}
@@ -12691,6 +12698,12 @@ int runGame(Options& options, Session& session)
 			viewer.onPointerMove = [&hudManager](float x, float y) { hudManager.setPointer(x, y); };
 		} else if (round.localPlayer() >= 0) {
 			round.requireSpawnConfirmation(round.localPlayer());
+			if (heldSpawnConfirmed) {
+				// DONE as pressed: the countdown's end spawns him (autoRespawn),
+				// the spawn screen closed meanwhile.
+				round.requestSpawn(round.localPlayer());
+				g_spawnScreenHidden = true;
+			}
 			// Deployment already owns input before the first soldier exists.
 			viewer.onPlayerInput = [&round, &hudPlayer, &hudLocal, &scoreboardHeld, &options, &showMenu, &startedGame, &endOfRound, &joinPending, &commanderScreen,
 										&session, &hudManager,

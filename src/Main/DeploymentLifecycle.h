@@ -19,6 +19,22 @@ namespace dice::main {
 		return DeploymentDoneAction::None;
 	}
 
+	// A run whose input is a script (--remote-actions, --input-script,
+	// --menu-script, --hud-clicks, --console): nothing presses DONE.
+	constexpr bool scriptedRun(bool remoteActions, bool inputScript, bool menuScript, bool hudClicks, bool console)
+	{
+		return remoteActions || inputScript || menuScript || hudClicks || console;
+	}
+
+	// A soldier held for a hosted round's countdown waits on the spawn screen
+	// for DONE, as a local round's first deployment, unless the run is
+	// scripted (it spawns as the countdown ends) or simulated (no screen);
+	// --spawn-screen gives a scripted run the screen all the same.
+	constexpr bool heldOnDeployment(bool held, bool simulated, bool scripted, bool spawnScreen)
+	{
+		return held && !simulated && (spawnScreen || !scripted);
+	}
+
 	// 0x0044d278..0x0044d517: an unconfirmed highlighted group asks for
 	// DONE; a confirmed group shows its timer, including an instant retry.
 	constexpr const char* deploymentSpawnInfo(bool selected, bool requested, float respawnIn, bool valid = true)
