@@ -17,7 +17,13 @@ std::string lower(std::string s)
 	return s;
 }
 
-bool same(const std::string& a, const std::string& b) { return lower(a) == lower(b); }
+// As lower(a) == lower(b), without the copies: each soldier's update looks its triggers up by name.
+bool same(const std::string& a, const std::string& b)
+{
+	return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+		return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+	});
+}
 
 constexpr float kPi = 3.14159265f;
 constexpr int kExclusivePriority = 9000; // queuing above this stops all others (0x008bb770)

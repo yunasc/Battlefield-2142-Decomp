@@ -79,6 +79,34 @@ TEST(AnimationSystem_ValueHolderRanges)
 	CHECK(any.inRange(-7) && any.inRange(7));
 }
 
+// A trigger's name is looked up in the triggers as they are now: whatever
+// its case, the first of several, and nothing kept from an earlier look.
+TEST(AnimationSystem_FindsTriggersByName)
+{
+	anim::AnimationSystemTemplate system("test.inc");
+	CHECK(system.findTrigger("root") == -1);
+	const size_t post = system.addTrigger(anim::TriggerType::Trigger, "PostRoot");
+	const size_t root = system.addTrigger(anim::TriggerType::Trigger, "Root");
+	CHECK(system.findTrigger("root") == static_cast<int>(root) && system.findTrigger("ROOT") == static_cast<int>(root));
+	CHECK(system.findTrigger("postRoot") == static_cast<int>(post));
+	CHECK(system.findTrigger("roo") == -1 && system.findTrigger("roots") == -1 && system.findTrigger("rool") == -1);
+	CHECK(system.findTrigger("") == -1);
+	CHECK(system.addTrigger(anim::TriggerType::Trigger, "rOOT") == root && system.triggers().size() == 2);
+	// Two of one name: the first. Then it is renamed, and then gone.
+	system.triggers().push_back(system.triggers()[root]);
+	CHECK(system.findTrigger("root") == static_cast<int>(root));
+	system.triggers()[root].name = "other";
+	CHECK(system.findTrigger("root") == 2 && system.findTrigger("other") == static_cast<int>(root));
+	system.triggers().erase(system.triggers().begin());
+	CHECK(system.findTrigger("root") == 1 && system.findTrigger("postRoot") == -1);
+	system.triggers().clear();
+	CHECK(system.findTrigger("root") == -1);
+	// Bytes beyond ASCII, and one in the middle that ends a C string.
+	const size_t odd = system.addTrigger(anim::TriggerType::Trigger, std::string("a\0\xC4z", 4));
+	CHECK(system.findTrigger(std::string("A\0\xC4Z", 4)) == static_cast<int>(odd));
+	CHECK(system.findTrigger(std::string("a\0\xC4y", 4)) == -1 && system.findTrigger("a") == -1);
+}
+
 TEST(AnimationSystem_TriggersChooseBundles)
 {
 	Console console;
