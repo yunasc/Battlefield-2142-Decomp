@@ -1,0 +1,26 @@
+{
+  "series": "gibraltar-example",
+  "hypothesis": "EU's first walker reaches the Toll more often",
+  "primary_metric": "eu_arrived",
+  "arms": {
+    "base": {"binary": "/absolute/path/bf2142-base-traced", "note": "engine-fixes, diagnostic trace"},
+    "new": {"binary": "/absolute/path/bf2142-new-traced", "note": "the change, the same trace"}
+  },
+  "scenario": {
+    "mod": "mods/Project_Remaster_v17_Final",
+    "level": "Camp_Gibraltar",
+    "mode": "gpm_sp",
+    "size": 32,
+    "bots": 47,
+    "skill": 0.85,
+    "play": 2,
+    "enhanced": false,
+    "unlock_all": true,
+    "env": {"GIB_JOIN": "1"},
+    "seconds": 240
+  },
+  "bot_seeds": "42-65",
+  "world_seeds": [1973272912],
+  "parser": "gibraltar_gate",
+  "timeout": 1800
+}

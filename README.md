@@ -451,6 +451,14 @@ Every join prints one `join:` line per stage, with the milliseconds since the co
 | `BF2142_SHADOW_DEBUG`, `BF2142_SHADOW_STATS`, `BF2142_SHADOW_REDRAW` | Shadow debugging: show the shadow factor, print the casters, redraw every frame. |
 | `BF2142_TERRAIN_LODS=1` | Tint each terrain cell by its detail level. |
 
+### Series of bot rounds
+
+A local headless `--simulate` run prints a `SIMLAB-START` line (the seeds its
+generators were made from, the level, the bots in the round) as it begins and a
+`SIMLAB-END` line (ticks, tickets, the state fingerprint) as its last one.
+[`tools/simlab`](tools/simlab/README.md) queues such runs of two builds, keeps
+their results and compares them in pairs.
+
 ### More examples
 
 ```sh
