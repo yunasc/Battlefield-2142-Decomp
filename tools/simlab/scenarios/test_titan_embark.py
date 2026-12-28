@@ -1,4 +1,5 @@
 """parsers/titan_embark.py on made-up rounds: what is a fall off one's own Titan, and what only looks like one."""
+import json
 import sys
 import tempfile
 import unittest
@@ -42,9 +43,11 @@ class Round(test_titan.Round):
     def die(self, second, player=3, **at):
         self.add(second, "damage", "death", player=player, object=1000 + player, team=1, attacker=None, **at)
 
-    def parsed(self, **how):
+    def parsed(self, log=lambda text: text, **how):
+        def ended(text):
+            return log(text + "SIMLAB-END " + json.dumps({"ticks": self.seconds * 30, "round_ended": bool(self.won)}) + "\n")
         with tempfile.TemporaryDirectory() as directory:
-            out = embark["parse"](*self.write(Path(directory), **how))
+            out = embark["parse"](*self.write(Path(directory), log=ended, **how))
         assert set(out) == set(embark["METRICS"])
         return {name.replace("pac_embark_", ""): value for name, value in out.items()}
 
@@ -208,10 +211,55 @@ class Embark(unittest.TestCase):
         made = Round(300)
         made.walk()
         with self.assertRaisesRegex(ValueError, "the log has team 1 winning, the recording nobody"):
-            made.parsed(log=lambda text: "round over: team 1 won (victory type 3)\n" + text)
+            made.parsed(log=lambda text: "round over: team 1 won (victory type 3)\n" + text.replace("false", "true"))
         made.destroy(100, 2)
         with self.assertRaisesRegex(ValueError, "the log has nobody winning, the recording team 1"):
-            made.parsed(log=lambda text: text.replace("round over", ""))
+            made.parsed(log=lambda text: text.replace("round over", "").replace("true", "false"))
+
+    def pending(self, ago=16, seconds=100, drained=None):
+        """EU's Titan destroyed `ago` seconds before the end, and nobody declared the winner yet."""
+        made = Round(seconds)
+        made.walk()
+        made.drop(20)
+        made.enter(23.5, "parachute")
+        ticks = round(ago * 30)
+        made.destroy(seconds - ago, 2, drained=ticks if drained is None else drained)
+        made.won = None
+        return made
+
+    def test_destroyed_and_not_yet_won(self):
+        for ago in (1, 16, 24.9):
+            with self.subTest(ago):
+                self.ends(self.pending(ago), fell=1)
+        # Destroyed at 15 s, the whole delay before the end; the fall after it isn't the play's, won or not.
+        self.ends(self.pending(25, seconds=40), unfinished=1)
+
+    def test_not_yet_won_needs_all_of_it(self):
+        def refused(words, made, log=lambda text: text):
+            with self.subTest(words), self.assertRaisesRegex(ValueError, words):
+                made.parsed(log=log)
+        refused("nobody winning, the recording team 1, its enemy destroyed 781 ticks", self.pending(26))
+        made = self.pending()
+        refused("0 wins and round_ended True", made, lambda text: text.replace("false", "true"))
+        refused("0 SIMLAB-END", made, lambda text: text.replace("SIMLAB-END", "SIMLAB-"))
+        refused("2 SIMLAB-END", made, lambda text: text + text[text.index("SIMLAB-END"):])
+        refused("of 2999 ticks, the recording of 3000", made, lambda text: text.replace("3000,", "2999,"))
+        refused("no wreck of it", made, lambda text: text.replace("a wreck", "shield down"))
+        refused("the log has -470000", made, lambda text: text.replace("-480000", "-470000"))
+        refused("team 1 winning, the recording team 1, its enemy destroyed 481 ticks", made,
+                lambda text: "round over: team 1 won (victory type 3)\n" + text.replace("false", "true"))
+        made = self.pending()
+        for _, category, event, values in made.events:
+            if event == "hit" and values["part"] is None:
+                values["destroyed"] = False
+        refused("isn't destroyed", made)
+
+    def test_the_wrong_winner(self):
+        made = Round(300)
+        made.walk()
+        made.destroy(100, 2)
+        with self.assertRaisesRegex(ValueError, "team 2 winning, the recording team 1"):
+            made.parsed(log=lambda text: text.replace("team 1 won", "team 2 won"))
 
     # ---- missing data ----
 

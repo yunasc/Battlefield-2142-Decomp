@@ -3,7 +3,7 @@ Canal (gpm_ti, 48): aboard, over the edge, or otherwise. The defect it watches f
 made for the enemy's empty transport, on the other deck, and walked off its own.
 
 A walk is one unbroken time on foot, from a spawn or a vehicle to the next vehicle, a death
-or the round's decision, in which the bot stood on a deck and had TitanEmbark there. How it
+or the end of the play, in which the bot stood on a deck and had TitanEmbark there. How it
 ends is told by what happened (enter, death, height), never by the last behaviour: that
 changes on the edge, and stays on in the air. A fall on the way to a gunship or a gun
 (TitanCrew), with no TitanEmbark on the deck before it, isn't counted here at all.
@@ -14,6 +14,10 @@ changes on the edge, and stays on in the air. A fall on the way to a gunship or 
 - `fell` is a lower bound of the defect's falls: `fell_later` and `chute` may be more of them,
   and may be the same mistake made for a gunship (TitanCrew). So `embark_defect` is True on a
   lured fall, and no only where a lured walk was seen to its end and nothing was left unclear.
+
+The play ends where a Titan is destroyed. The win is declared only 25 s later (sgl_endGame in gpm_ti.py),
+so a recording that stops in between has a destroyed Titan and no winner. That is taken only where log
+and recording agree on all of it (agree()); any other round with one and not the other is refused.
 
 "Lured" stands in for the bot's target, which isn't recorded: the enemy's empty transport was
 within REACH of the BOT, up on a deck, in a second of its TitanEmbark. The game measured from the
@@ -26,6 +30,7 @@ prints every walk that didn't end aboard, and the sums (<n>.log.gz has to be bes
 """
 import collections
 import gzip
+import json
 import re
 import sys
 from math import hypot
@@ -42,7 +47,7 @@ ENDS = {
     "chute": "a parachute opened and no sample shows it below the deck",
     "died": "on the deck",
     "other": "another vehicle or gun",
-    "unfinished": "still at it when the round was decided or the recording ended",
+    "unfinished": "still at it when a Titan was destroyed or the recording ended",
 }
 EACH = {
     "walks": "number", "lives": "number",      # walks, and soldiers that made them
@@ -66,6 +71,9 @@ REACH = 160.0  # m around the bot; the game's own 160 m are around the Titan
 LATE = 10      # s
 
 WON = re.compile(r"round over: team (\d) won")
+HULL = re.compile(r"  titan (PAC|EU): (-?\d+) / \d+ hit points \(\S+ %, a wreck\)")
+DELAY = 25 * HZ  # ticks from a Titan's end to the win: host.sgl_endGame(winner, 3, 25), gpm_ti.py
+SLACK = 2        # of these ticks: the delay is counted down in floats, from the tick of the end or the next
 
 
 class Walk:
@@ -83,9 +91,9 @@ class Walk:
 
 
 def read(path):
-    """(every time on foot up to the decision, (its tick, who won) or None, the teams whose transports were recorded)"""
+    """(every time on foot up to a Titan's end, that end or None, the teams whose transports were recorded, (first, last tick))"""
     done, open_, transports, seen, out = [], {}, {}, set(), set()
-    over = end = None
+    over = start = end = None
 
     def stop(player, *how):
         if player in open_:
@@ -102,10 +110,17 @@ def read(path):
                 raise ValueError(f"{', '.join(TELEMETRY)} every {HZ} ticks and no filter are needed")
         if kind == ("telemetry", "end"):
             end = t
+        elif kind == ("telemetry", "start"):
+            start = t
+        hull = kind == ("damage", "hit") and record["type"] in TITANS and record["part"] is None
         if over is not None:
+            if hull and TITANS[record["type"]] == over["team"]:
+                over["left"] = record["after"]
             continue
-        if kind == ("damage", "hit") and record["type"] in TITANS and record["part"] is None and record["after"] <= 0:
-            over = t, 3 - TITANS[record["type"]]
+        if hull and record["after"] <= 0:
+            if not record["destroyed"]:
+                raise ValueError(f"a Titan has no hit points left at tick {t} and isn't destroyed")
+            over = {"t": t, "team": TITANS[record["type"]], "left": record["after"]}
         elif kind[0] == "vehicle" and record.get("type") in TRANSPORTS:
             if kind[1] in ("gone", "wrecked"):
                 transports.pop(record["object"], None)
@@ -140,10 +155,10 @@ def read(path):
                         walk.unseen.add(t)
     if not done and not open_:
         raise ValueError("no bot was ever on foot in the recording")
-    cut = over[0] if over else end
+    cut = over["t"] if over else end
     for player in list(open_):
         stop(player, "cut", cut)
-    return done, over, seen
+    return done, over, seen, (start, end)
 
 
 def embarks(record):
@@ -180,13 +195,39 @@ def judge(walk):
     return "unfinished"
 
 
+def agree(log, over, start, end):
+    """ValueError unless the log tells of the same end of the round as the recording: it bounds every count."""
+    won, ended, wrecks = [], [], {}
+    with gzip.open(log, "rt", errors="replace") as lines:
+        for line in lines:
+            if found := WON.match(line):
+                won.append(int(found[1]))
+            elif line.startswith("SIMLAB-END "):
+                ended.append(json.loads(line.split(" ", 1)[1]))
+            elif found := HULL.match(line):
+                wrecks[TEAMS[found[1].lower()]] = int(found[2])
+    if len(ended) != 1 or len(won) > 1:
+        raise ValueError(f"the log has {len(ended)} SIMLAB-END lines and {len(won)} wins")
+    if ended[0]["ticks"] != end - start:
+        raise ValueError(f"the log is of {ended[0]['ticks']} ticks, the recording of {end - start}")
+    if ended[0]["round_ended"] is not bool(won):
+        raise ValueError(f"the log has {len(won)} wins and round_ended {ended[0]['round_ended']}")
+    winner = 3 - over["team"] if over else None
+    since = end - over["t"] if over else 0
+    if won and (won[0] != winner or since < DELAY - SLACK):
+        raise ValueError(f"the log has team {won[0]} winning, the recording {f'team {winner}, its enemy destroyed {since} ticks before the end' if over else 'nobody'}")
+    if over and not won:
+        if since > DELAY + SLACK:
+            raise ValueError(f"the log has nobody winning, the recording team {winner}, its enemy destroyed {since} ticks before the end")
+        if over["team"] not in wrecks or abs(wrecks[over["team"]] - over["left"]) > 1:
+            raise ValueError(f"team {over['team']}'s Titan is destroyed in the recording with {over['left']:.0f} hit points at its end, "
+                             f"and the log has {wrecks.get(over['team'], 'no wreck of it')}")
+
+
 def walks(log, recording):
     """(the walks to a transport, the teams whose transports were recorded)"""
-    feet, over, seen = read(recording)
-    with gzip.open(log, "rt", errors="replace") as lines:
-        won = next((int(found[1]) for line in lines if (found := WON.match(line))), None)
-    if won != (over and over[1]):  # when it was decided bounds every count
-        raise ValueError(f"the log has {f'team {won}' if won else 'nobody'} winning, the recording {f'team {over[1]}' if over else 'nobody'}")
+    feet, over, seen, span = read(recording)
+    agree(log, over, *span)
     for walk in feet:
         walk.outcome = judge(walk)
     return [walk for walk in feet if walk.outcome], seen
