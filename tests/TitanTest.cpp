@@ -22,6 +22,7 @@
 #include "Animation/AnimationConsole.h"
 #include "Animation/AnimationSystem.h"
 #include "SeatAim.h"
+#include "TelemetryFile.h"
 #include "Game/GameLogic.h"
 #include "Main/HostedGame.h"
 #include "Net/GameClient.h"
@@ -6719,4 +6720,663 @@ TEST(Titan_PodArrayExitLandsOnTheCorridorFloor)
 	CHECK(info.vehicle == 0);
 	level.run(1);
 	CHECK(std::fabs(feetY() - floor) < 0.1f); // standing on the corridor floor, not held up in the hull
+}
+
+// The air transports' emergency drop, measured on the engine's own physics: who gets out by the exit key
+// (exitThroughPodLauncher, 0x004bda00), how far the pod (eu_pod_drop) carries and how its rider lands. The
+// numbers are printed, not judged; the checks are only the authored and coded rules. Changes no behaviour.
+namespace {
+
+// The bots' settings as main loads them, for a bot to fly the transport.
+void loadPilotAi(TitanLevel& level, game::BotSettings& settings)
+{
+	game::registerBotConsoleMethods(level.console, settings);
+	std::string out;
+	CHECK(level.console.run("AI/AIBehaviours.ai", {}, out));
+	CHECK(level.console.run("AI/AIDefault.ai", {}, out));
+	for (const std::string& script : world::templateScripts(level.files, "Objects/", true)) {
+		if (script.size() > 3 && script.compare(script.size() - 3, 3, ".ai") == 0) {
+			level.console.run(script, {}, out);
+		}
+	}
+}
+
+float flatDistance(const physics::Vec3& a, const physics::Vec3& b)
+{
+	return std::hypot(a.x - b.x, a.z - b.z);
+}
+
+// The root's up axis off the world's, as tiltAllowsFire measures it.
+float tiltOf(const world::Object& o)
+{
+	const physics::Mat3 turn = physics::Mat3::fromYawPitchRoll({o.rotation().x, o.rotation().y, o.rotation().z});
+	return std::acos(std::clamp(turn.rows[1].y, -1.0f, 1.0f)) * 57.29578f;
+}
+
+physics::Vec3 velocityOf(TitanLevel& level, uint32_t vehicle)
+{
+	for (const auto& v : level.world->vehicleList()) {
+		if (v.object == vehicle) {
+			return v.velocity;
+		}
+	}
+	return {};
+}
+
+uint32_t createTransport(TitanLevel& level, const char* name, const physics::Vec3& at, const world::Vec3& rotation)
+{
+	world::ObjectTemplate* t = level.templates.find(name);
+	world::Object* transport = t ? level.objects.create(t, {at.x, at.y, at.z}, rotation) : nullptr;
+	CHECK(transport != nullptr);
+	if (!transport) {
+		return 0;
+	}
+	transport->setTeam(2);
+	level.run(1 / 30.0f); // its body
+	return transport->id();
+}
+
+// Up to `crew` players spawned straight into the transport's seats, the pilot's first.
+std::vector<int> boardTransport(TitanLevel& level, uint32_t transport, size_t crew, bool ai)
+{
+	std::vector<int> ids;
+	// (vehicleOccupants is empty until someone has been in.)
+	const size_t seats = std::min(crew, level.world->vehicleSeats(transport).size());
+	CHECK(seats > 0);
+	for (size_t i = 0; i < seats; ++i) {
+		const int id = level.world->addPlayer("Escape" + std::to_string(i), 2, ai);
+		level.world->setSpawnVehicle(id, transport);
+		game::GameWorld::PlayerInfo info;
+		const bool in = level.world->spawnSoldier(id) && level.world->playerInfo(id, info) && info.vehicle == transport;
+		CHECK(in);
+		ids.push_back(id);
+	}
+	return ids;
+}
+
+// What hurt the riders, by the world's own damage records. Made before the level, which holds the recorder.
+struct HurtLog {
+	TelemetryFile file;
+	telemetry::Recorder out;
+	std::vector<std::pair<std::string, uint32_t>> dead; // where, the soldier
+	HurtLog() : out(settings()) {}
+	static telemetry::Settings settings()
+	{
+		telemetry::Settings s;
+		std::string error;
+		CHECK(telemetry::parseCategories("damage", s, error));
+		return s;
+	}
+	void start(TitanLevel& level)
+	{
+		CHECK(out.open(file.path.string(), {}, level.world->ticks()));
+		level.world->setTelemetry(&out);
+	}
+	void print(TitanLevel& level)
+	{
+		level.world->setTelemetry(nullptr);
+		CHECK(out.finish(level.world->ticks(), "time"));
+		const auto field = [](const std::string& line, const std::string& name) {
+			const size_t at = line.find("\"" + name + "\":");
+			const size_t from = at == std::string::npos ? at : at + name.size() + 3;
+			return from == std::string::npos ? std::string("?") : line.substr(from, line.find_first_of(",}", from) - from);
+		};
+		std::map<std::string, int> causes;
+		for (const auto& [where, soldier] : dead) {
+			std::string cause = "no record";
+			for (const std::string& line : file.with({"\"e\":\"hit\"", "\"object\":" + std::to_string(soldier) + ","})) {
+				cause = field(line, "cause") + " " + field(line, "projectile") + ", " + field(line, "lost") + " lost, source " + field(line, "source");
+			}
+			std::fprintf(stderr, "    death, %s: %s\n", where.c_str(), cause.c_str());
+			CHECK(cause != "no record");
+		}
+	}
+};
+
+// The Titan's own deck (its soldier mesh) within a metre over or under these feet: not only their height.
+bool standsOnTitan(TitanLevel& level, uint32_t titan, const physics::Vec3& feet)
+{
+	const physics::Vec3 local = level.world->titanToLocal(titan, feet);
+	float fraction = 1;
+	return level.world->titanLocalRay(titan, 2, local + physics::Vec3 {0, 1, 0}, local - physics::Vec3 {0, 1, 0}, fraction);
+}
+
+// What is within a metre over or under these feet: the walkable deck, the Titan's other faces (a hull side a boarder
+// can stand on but no landing spot is), the terrain, another object, or nothing.
+const char* surfaceUnder(TitanLevel& level, uint32_t titan, uint32_t soldier, const physics::Vec3& feet)
+{
+	const physics::Vec3 up = feet + physics::Vec3 {0, 1, 0}, down = feet - physics::Vec3 {0, 1, 0};
+	if (standsOnTitan(level, titan, feet)) {
+		return "deck";
+	}
+	if (std::fabs(feet.y - level.world->terrainHeight(feet.x, feet.z)) < 1) {
+		return "ground";
+	}
+	if (level.world->lineOfSight(up, down, soldier)) {
+		return "nothing";
+	}
+	return level.world->lineOfSight(up, down, soldier, titan) ? "hull" : "object";
+}
+
+void clearEscape(TitanLevel& level, uint32_t transport, const std::vector<int>& crew)
+{
+	// A pod whose rider is taken out of the world in flight keeps its body there: into the next case's way.
+	for (const auto& pod : level.world->pods()) {
+		if (level.objects.find(pod.object)) {
+			level.objects.remove(pod.object);
+		}
+	}
+	for (int id : crew) {
+		level.world->removePlayer(id);
+	}
+	if (level.objects.find(transport)) {
+		level.objects.remove(transport);
+	}
+	level.run(1);
+	CHECK(level.world->pods().empty());
+}
+
+// The transport standing on a Titan's deck (its spawner's), 0 when it is gone.
+uint32_t deckTransport(TitanLevel& level, uint32_t titan)
+{
+	for (const auto& v : level.world->vehicleList()) {
+		const world::Object* o = level.objects.find(v.object);
+		const std::string name = o && o->objectTemplate() ? o->objectTemplate()->name() : "";
+		const physics::Vec3 local = level.world->titanToLocal(titan, v.position);
+		if ((name == "as_at_spawn" || name == "eu_at_spawn") && std::fabs(local.x) < 40 && std::fabs(local.z) < 100
+			&& std::fabs(local.y) < 30) {
+			return v.object;
+		}
+	}
+	return 0;
+}
+
+struct EscapeRider {
+	int id = -1, seat = -1;
+	uint32_t soldier = 0;
+	const char* how = "aboard"; // or "pod", "foot"
+	int outTick = -1, downTick = -1;
+	bool dead = false;
+	const char* on = "never down"; // surfaceUnder
+	float health = 0, hurt = 0, model = 0, downSpeed = 0;
+	physics::Vec3 from, velocity, at;
+};
+
+// A bot flies the transport (enhanced.botTitan's boarding run) until `due`; then its whole crew presses the
+// exit key, again every other tick while still aboard. The pods are steered as BotManager::steerPod steers: to
+// the landing spot nearest across (titanPod's choice, whatever its height), to the nearest under the pod, or left
+// to fall.
+enum class PodSteer { None, AsBot, Under };
+
+void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, const char* label, uint32_t transport, size_t crew,
+	int deckTeam, PodSteer steer, const std::function<bool(const physics::Vec3&)>& due)
+{
+	if (!transport) {
+		return;
+	}
+	const float tick = 1 / 30.0f;
+	const uint32_t titan = level.titan(deckTeam)->object;
+	const std::vector<int> ids = boardTransport(level, transport, crew, true);
+	const auto nearestSpot = [&](const physics::Vec3& p) {
+		const std::vector<physics::Vec3> spots = bots.titanLandingSpots(deckTeam, 2);
+		return *std::min_element(spots.begin(), spots.end(), [&](const physics::Vec3& a, const physics::Vec3& b) {
+			const bool overA = steer == PodSteer::Under && a.y > p.y, overB = steer == PodSteer::Under && b.y > p.y;
+			return overA != overB ? overB : flatDistance(a, p) < flatDistance(b, p);
+		});
+	};
+	const auto placeOf = [&](uint32_t object) {
+		const world::Object* o = level.objects.find(object);
+		return o ? physics::Vec3 {o->position().x, o->position().y, o->position().z} : physics::Vec3 {};
+	};
+	// The flight. The riders' own exit (titanPod's) waits for the bench's.
+	int flown = 0;
+	bool reached = false;
+	for (; flown < 30 * 30 && !reached && level.world->hitPoints(transport) > 0; ++flown) {
+		for (size_t i = 1; i < ids.size(); ++i) {
+			level.world->setInput(ids[i], {});
+		}
+		level.run(tick);
+		reached = flown > 30 && due(placeOf(transport)); // the exit key acts more than a second after entering
+	}
+	const world::Object* flying = level.objects.find(transport);
+	CHECK(reached && flying);
+	if (!reached || !flying) {
+		const physics::Vec3 p = placeOf(transport);
+		std::fprintf(stderr, "  %s: the flight never got there (%.1f s, at %.0f/%.0f/%.0f, %.0f hit points)\n", label, flown * tick, p.x,
+			p.y, p.z, level.world->hitPoints(transport));
+		clearEscape(level, transport, ids);
+		return;
+	}
+	const physics::Vec3 start = placeOf(transport), speed = velocityOf(level, transport), spot = nearestSpot(start);
+	std::fprintf(stderr,
+		"  %s: %.1f s flown, %.1f m/s across, %+.1f m/s up, tilt %.0f, %.0f m over the ground, %+.1f m over the nearest spot %.0f m off, deck %.2f m/s\n",
+		label, flown * tick, std::hypot(speed.x, speed.z), speed.y, tiltOf(*flying),
+		start.y - level.world->terrainHeight(start.x, start.z), start.y - spot.y, flatDistance(start, spot),
+		std::sqrt(physics::lengthSquared(level.titan(deckTeam)->velocity)));
+
+	std::vector<EscapeRider> riders;
+	game::GameWorld::PlayerInfo info;
+	for (int id : ids) {
+		EscapeRider r;
+		r.id = id;
+		if (level.world->playerInfo(id, info)) {
+			r.seat = info.seat;
+			r.soldier = info.soldier;
+			r.health = level.world->hitPoints(info.soldier);
+		}
+		riders.push_back(r);
+	}
+	int settled = -1;
+	for (int t = 0; t < 30 * 60 && (settled < 0 || t < settled + 90); ++t) { // 3 s more once all are down
+		for (EscapeRider& r : riders) {
+			game::SoldierInput input;
+			if (r.dead || !level.world->playerInfo(r.id, info)) {
+				continue;
+			}
+			if (info.vehicle == transport) {
+				input.use = t % 2 == 0;
+			} else if (level.world->ridingPod(r.id)) {
+				if (steer != PodSteer::None) {
+					for (const auto& pod : level.world->pods()) {
+						const world::Object* o = pod.player == r.id ? level.objects.find(pod.object) : nullptr;
+						if (!o) {
+							continue;
+						}
+						const physics::Vec3 to = nearestSpot(pod.position);
+						const physics::Vec3 want = to - pod.position - pod.velocity * level.world->podLead(r.id, to);
+						const float yaw = o->rotation().x * 0.017453292f;
+						input.throttle = std::clamp((want.x * std::sin(yaw) + want.z * std::cos(yaw)) / 8, -1.0f, 1.0f);
+						input.strafe = std::clamp((want.x * std::cos(yaw) - want.z * std::sin(yaw)) / 8, -1.0f, 1.0f);
+					}
+				}
+			} else if (r.downTick < 0) {
+				continue; // falling: the bot opens its own parachute
+			}
+			level.world->setInput(r.id, input);
+		}
+		level.run(tick);
+		bool all = true;
+		for (EscapeRider& r : riders) {
+			if (r.dead) {
+				continue;
+			}
+			if (!level.world->playerInfo(r.id, info) || !info.alive) {
+				r.dead = true;
+				r.hurt = r.health;
+				continue;
+			}
+			if (info.vehicle == transport) {
+				all = false;
+				continue;
+			}
+			const bool pod = level.world->ridingPod(r.id);
+			if (r.outTick < 0) {
+				r.outTick = t;
+				r.how = pod ? "pod" : "foot";
+				r.from = info.position;
+				for (const auto& p : level.world->pods()) {
+					const world::Object* o = p.player == r.id ? level.objects.find(p.object) : nullptr;
+					if (o) {
+						r.from = p.position;
+						r.velocity = p.velocity;
+						r.model = level.world->podFlightReach(*o->objectTemplate(), p.position, p.velocity,
+							std::min(p.position.y, nearestSpot(p.position).y), steer != PodSteer::None);
+						CHECK(o->objectTemplate()->name() == "eu_pod_drop");
+					}
+				}
+			}
+			for (const auto& p : level.world->pods()) {
+				r.downSpeed = p.player == r.id ? p.velocity.y : r.downSpeed;
+			}
+			// Down on its feet, not merely out of the pod: one wrecked on a hull side lets its rider fall on.
+			const physics::SoldierBody* body = level.world->soldierBody(r.id);
+			if (r.downTick < 0 && !pod && t > r.outTick && body && body->onGround() && !level.world->ridingParachute(r.id)) {
+				r.downTick = t;
+				r.at = info.position;
+				r.on = surfaceUnder(level, titan, r.soldier, r.at);
+			}
+			r.hurt = r.health - level.world->hitPoints(r.soldier);
+			all = all && r.downTick >= 0;
+		}
+		settled = all ? (settled < 0 ? t : settled) : -1;
+	}
+	int pods = 0, onDeck = 0, alive = 0, landed = 0;
+	for (const EscapeRider& r : riders) {
+		const physics::Vec3 to = nearestSpot(r.at);
+		landed += r.downTick >= 0;
+		if (r.dead) {
+			hurts.dead.push_back({std::string(label) + ", seat " + std::to_string(r.seat), r.soldier});
+		}
+		pods += std::strcmp(r.how, "pod") == 0;
+		onDeck += std::strcmp(r.on, "deck") == 0 && !r.dead;
+		alive += !r.dead;
+		const physics::Vec3 local = level.world->titanToLocal(titan, r.at);
+		std::fprintf(stderr,
+			"    seat %d: %s after %d ticks, left at %.1f m/s across %+.1f up, down in %.2f s at %.1f m/s, %.1f m across (free-flight model %.1f), %s %.1f/%.1f/%.1f, %.1f m from a spot, %s, hurt %.0f\n",
+			r.seat, r.how, r.outTick, std::hypot(r.velocity.x, r.velocity.z), r.velocity.y,
+			r.downTick < 0 ? -1.0f : (r.downTick - r.outTick) * tick, r.downSpeed, r.downTick < 0 ? 0.0f : flatDistance(r.from, r.at),
+			r.model, r.on, local.x, local.y, local.z, flatDistance(r.at, to),
+			r.dead ? "dead" : "alive", r.hurt);
+	}
+	std::fprintf(stderr, "    => %s: %zu aboard, %d by pod, %d alive on the deck, %d alive\n", label, riders.size(), pods, onDeck, alive);
+	// The bench's own controls, not the outcome: a crew aboard, pods flown and followed down to something, and
+	// everyone out, dead or still aboard told apart.
+	CHECK(!riders.empty() && riders.size() == ids.size());
+	CHECK(pods > 0 && landed > 0);
+	for (const EscapeRider& r : riders) {
+		CHECK(r.dead || r.downTick >= 0 || std::strcmp(r.how, "aboard") == 0);
+		CHECK(r.dead || std::strcmp(r.on, "nothing") != 0);
+	}
+	clearEscape(level, transport, ids);
+}
+
+// Suez 48, the enemy PAC Titan's shield down and its guns wrecked: the physics alone, without the flak.
+void escapeFlights(const char* mod, bool ownDeck)
+{
+	const char* dir = std::getenv("BF2142_GAME_DIR");
+	if (!dir || !test::runs(mod)) {
+		test::skipped() = true;
+		return;
+	}
+	HurtLog hurts;
+	TitanLevel level(dir, "Suez_Canal", 48, true, mod);
+	CHECK(level.loaded && level.titan(1) && level.titan(2));
+	if (!level.loaded || !level.titan(1) || !level.titan(2)) {
+		return;
+	}
+	level.run(3); // the deck vehicles
+	const uint32_t enemy = level.titan(1)->object, own = level.titan(2)->object;
+	for (const auto& part : level.world->titanParts(1)) {
+		if (part.kind == game::GameWorld::TitanPartInfo::Gun) {
+			level.world->applyDamage(part.id, 1e6f);
+		}
+	}
+	level.world->setHitPoints(enemy, level.titan(1)->maxHitPoints * 0.59f); // under 60 %: the shield is down
+	level.run(1);
+	const uint32_t deck = ownDeck ? own : enemy;
+	const world::Object* parked = level.objects.find(deckTransport(level, deck));
+	CHECK(parked != nullptr);
+	if (!parked) {
+		return;
+	}
+	const physics::Vec3 pad = level.world->titanToLocal(deck, {parked->position().x, parked->position().y, parked->position().z});
+	const float padYaw = parked->rotation().x - level.objects.find(deck)->rotation().x;
+
+	game::BotSettings settings;
+	loadPilotAi(level, settings);
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	bots.prepareTitanGrids();
+	level.afterTick = [&] { bots.update(1 / 30.0f); };
+	const std::vector<physics::Vec3> spots = bots.titanLandingSpots(ownDeck ? 2 : 1, 2);
+	CHECK(!spots.empty());
+	if (spots.empty()) {
+		return;
+	}
+	hurts.start(level);
+	const auto heights = std::minmax_element(spots.begin(), spots.end(), [](const auto& a, const auto& b) { return a.y < b.y; });
+	std::fprintf(stderr, " %s, %s deck: %zu landing spots, %.0f..%.0f over the origin, pad %.0f/%.0f/%.0f\n", mod, ownDeck ? "own" : "enemy",
+		spots.size(), level.world->titanToLocal(deck, *heights.first).y, level.world->titanToLocal(deck, *heights.second).y, pad.x, pad.y, pad.z);
+
+	const auto padNow = [&] { return level.world->titanToWorld(deck, pad); };
+	char label[128];
+	if (!ownDeck) {
+		const auto from = [&](float side) {
+			const physics::Vec3 at = level.world->titanToWorld(enemy, pad + physics::Vec3 {side * 100, 0, 0}), to = padNow();
+			return createTransport(level, "eu_at_spawn", at, {std::atan2(to.x - at.x, to.z - at.z) * 57.29578f, 0, 0});
+		};
+		// The nearest landing spot already under the transport, across: infinite below them all.
+		const auto under = [&](const physics::Vec3& p) {
+			float best = std::numeric_limits<float>::infinity();
+			for (const physics::Vec3& spot : spots) { // the enemy's Titan stands: its shield is down
+				best = spot.y < p.y ? std::min(best, flatDistance(spot, p)) : best;
+			}
+			return best;
+		};
+		for (const float side : {-1.0f, 1.0f}) {
+			// Left alone: the whole boarding run, pads 100 m apart as in the recorded rounds (ctl-08 seed 42).
+			const uint32_t transport = from(side);
+			const std::vector<int> pilot = boardTransport(level, transport, 1, true);
+			float nearPad = 1e9f, nearSpot = 1e9f;
+			int tick = 0;
+			for (; tick < 30 * 40 && level.world->hitPoints(transport) > 0; ++tick) {
+				level.run(1 / 30.0f);
+				if (const world::Object* o = level.objects.find(transport)) {
+					const physics::Vec3 p {o->position().x, o->position().y, o->position().z};
+					nearPad = std::min(nearPad, flatDistance(p, padNow()));
+					nearSpot = std::min(nearSpot, under(p));
+					if (tick % 60 == 0) {
+						const physics::Vec3 l = level.world->titanToLocal(enemy, p);
+						std::fprintf(stderr, "    left alone, side %+.0f, %4.1f s: %.0f/%.0f/%.0f, %.0f hit points, %.0f m from a spot under it\n", side,
+							tick / 30.0f, l.x, l.y, l.z, level.world->hitPoints(transport), under(p));
+					}
+				}
+			}
+			std::fprintf(stderr, "  left alone, side %+.0f: %s after %.1f s, nearest %.0f m to the pad, %.0f m to a spot under it\n", side,
+				level.world->hitPoints(transport) > 0 ? "flying" : "wrecked", tick / 30.0f, nearPad, nearSpot);
+			if (level.world->hitPoints(transport) <= 0) {
+				hurts.dead.push_back({"left alone, side " + std::to_string(static_cast<int>(side)) + ", the transport itself", transport});
+			}
+			clearEscape(level, transport, pilot);
+			// 72 and 59 m from the pad: the most and the median at the recorded first flak hit.
+			for (const float away : {72.0f, 59.0f}) {
+				std::snprintf(label, sizeof label, "enemy deck, side %+.0f, %.0f m from the pad, full crew, steered as the bot", side, away);
+				escapeFlight(level, bots, hurts, label, from(side), 8, 1, PodSteer::AsBot,
+					[&](const physics::Vec3& p) { return flatDistance(p, padNow()) <= away; });
+			}
+			// Then a sweep of the way left to a spot the pod can fall to.
+			for (const float away : {40.0f, 20.0f}) { // left alone it is wrecked before it comes much nearer
+				for (const PodSteer steer : {PodSteer::AsBot, PodSteer::Under, PodSteer::None}) {
+					std::snprintf(label, sizeof label, "enemy deck, side %+.0f, %.0f m from a spot under it, full crew, %s", side, away,
+						steer == PodSteer::None ? "unsteered" : steer == PodSteer::Under ? "steered to a spot under the pod" : "steered as the bot");
+					escapeFlight(level, bots, hurts, label, from(side), 8, 1, steer, [&](const physics::Vec3& p) { return under(p) <= away; });
+				}
+			}
+			std::snprintf(label, sizeof label, "enemy deck, side %+.0f, 20 m from a spot under it, pilot alone, steered to a spot under the pod", side);
+			escapeFlight(level, bots, hurts, label, from(side), 1, 1, PodSteer::Under, [&](const physics::Vec3& p) { return under(p) <= 20; });
+		}
+		hurts.print(level);
+		return;
+	}
+	// Its own Titan under way (the shield up: only then it moves), the transport off its own pad: 24 and 40 m
+	// (least, median) flown at the first flak hit, 83 m (median) at the last.
+	const auto start = *level.titan(2);
+	const physics::Vec3 way = level.titan(1)->position - start.position;
+	auto moved = game::GameWorld::TitanMove::Unable;
+	for (const float part : {0.5f, 0.3f, 0.1f}) {
+		if (moved == game::GameWorld::TitanMove::Unable) {
+			moved = level.world->moveTitan(2, start.position.x + way.x * part, start.position.z + way.z * part);
+		}
+	}
+	CHECK(moved == game::GameWorld::TitanMove::Accepted);
+	level.run(20);
+	for (const float flown : {24.0f, 40.0f, 83.0f}) {
+		uint32_t transport = deckTransport(level, own);
+		if (transport) {
+			level.objects.find(transport)->setTeam(2);
+		} else {
+			transport = createTransport(level, "eu_at_spawn", padNow() + physics::Vec3 {0, 0.2f, 0},
+				{level.objects.find(own)->rotation().x + padYaw, 0, 0});
+		}
+		std::snprintf(label, sizeof label, "own moving deck, %.0f m flown, full crew, steered to a spot under the pod", flown);
+		escapeFlight(level, bots, hurts, label, transport, 8, 2, PodSteer::Under,
+			[&](const physics::Vec3& p) { return flatDistance(p, padNow()) >= flown; });
+	}
+	hurts.print(level);
+}
+
+} // namespace
+
+TEST(Titan_TransportEscapeFlights_EnemyDeck) { escapeFlights("mods/bf2142", false); }
+TEST(Titan_TransportEscapeFlights_EnemyDeckRemaster) { escapeFlights("mods/Project_Remaster_v17_Final", false); }
+TEST(Titan_TransportEscapeFlights_OwnMovingDeck) { escapeFlights("mods/bf2142", true); }
+TEST(Titan_TransportEscapeFlights_OwnMovingDeckRemaster) { escapeFlights("mods/Project_Remaster_v17_Final", true); }
+
+// What the launch itself allows, by the exit key's own call (launchPod, its room rays asked) without the wait of
+// a second: the tilt (air_pod_launcher's fire.maximumVehicleTiltForFire), the height under the hull over the
+// ground and a deck, a whole crew in one tick, and the transport wrecked over pods just out.
+TEST(Titan_TransportEscapeLimits)
+{
+	const char* dir = std::getenv("BF2142_GAME_DIR");
+	if (!dir) {
+		return;
+	}
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) {
+			continue;
+		}
+		HurtLog hurts;
+		TitanLevel level(dir, "Suez_Canal", 48, true, mod);
+		const world::ObjectTemplate* launcher = level.loaded ? level.templates.find("air_pod_launcher") : nullptr;
+		CHECK(launcher && level.titan(2));
+		if (!launcher || !level.titan(2)) {
+			return;
+		}
+		const auto setting = [&](const char* name) {
+			const auto it = launcher->settings().find(name);
+			CHECK(it != launcher->settings().end());
+			return it == launcher->settings().end() ? 0.0f : std::strtof(it->second.c_str(), nullptr);
+		};
+		const float maxTilt = setting("fire.maximumVehicleTiltForFire"), launch = setting("velocity");
+		const uint32_t own = level.titan(2)->object;
+		level.world->setHitPoints(own, level.titan(2)->maxHitPoints * 0.59f); // its shield off the deck
+		level.run(3);
+		hurts.start(level);
+		// Its own Titan's transport pad, the parked one taken off it (over the enemy's the vehicle bay's force field,
+		// material 0x29a, wrecks it: 0x005c72f0).
+		const uint32_t parked = deckTransport(level, own);
+		CHECK(parked != 0);
+		if (!parked) {
+			return;
+		}
+		const world::Object* standing = level.objects.find(parked);
+		const physics::Vec3 pad {standing->position().x, standing->position().y, standing->position().z};
+		level.objects.remove(parked);
+		const physics::Vec3 off = level.world->titanToWorld(own, {200, 0, 0}); // clear of the Titan
+		const float ground = level.world->terrainHeight(off.x, off.z);
+		game::GameWorld::PlayerInfo info;
+		for (const char* name : {"eu_at_spawn", "as_at_spawn"}) {
+			std::fprintf(stderr, " %s %s: authored tilt under %.0f, launch %.0f m/s\n", mod, name, maxTilt, launch);
+			for (const bool roll : {true, false}) {
+				for (int angle = 0; angle <= 180; angle += 10) {
+					const uint32_t transport = createTransport(level, name, {off.x, ground + 150, off.z},
+						{0, roll ? 0.0f : static_cast<float>(angle), roll ? static_cast<float>(angle) : 0.0f});
+					const std::vector<int> crew = boardTransport(level, transport, 1, false);
+					const float tilt = transport ? tiltOf(*level.objects.find(transport)) : 0;
+					const physics::Vec3 carried = velocityOf(level, transport);
+					const bool out = !crew.empty() && level.world->launchPod(crew[0], true, true);
+					std::fprintf(stderr, "  %s %3d (tilt %5.1f): %s\n", roll ? "roll " : "pitch", angle, tilt, out ? "pod" : "refused");
+					// Nothing near but its own hull: the tilt alone decides, both ways (at the limit itself, rounding).
+					CHECK(!crew.empty());
+					CHECK(std::fabs(tilt - maxTilt) < 0.1f || out == (tilt < maxTilt));
+					if (out) {
+						// The transport's velocity and the launcher's own.
+						const float added = std::sqrt(physics::lengthSquared(level.world->pods().back().velocity - carried));
+						CHECK(std::fabs(added - launch) < 0.1f);
+					}
+					clearEscape(level, transport, crew);
+				}
+			}
+			// Each seat alone, 150 m up: every one has its launcher and drops its rider alive to the ground.
+			const size_t seatCount = [&] {
+				const uint32_t transport = createTransport(level, name, {off.x, ground + 150, off.z}, {});
+				const size_t n = level.world->vehicleSeats(transport).size();
+				clearEscape(level, transport, {});
+				return n;
+			}();
+			CHECK(seatCount > 1);
+			const auto ride = [&](const std::vector<int>& ids) {
+				level.runUntil(30, [&] { return std::none_of(ids.begin(), ids.end(), [&](int id) { return level.world->ridingPod(id); }); }, 1 / 30.0f);
+				level.run(3);
+			};
+			for (size_t seat = 0; seat < seatCount; ++seat) {
+				const uint32_t transport = createTransport(level, name, {off.x, ground + 150, off.z}, {});
+				const std::vector<int> crew = boardTransport(level, transport, 8, false);
+				CHECK(crew.size() == seatCount);
+				const int id = crew.size() > seat ? crew[seat] : -1;
+				const bool out = id >= 0 && level.world->launchPod(id, true, true);
+				CHECK(out);
+				// The transport and the rest out of the way: the pod's landing alone.
+				std::vector<int> rest = crew;
+				rest.erase(std::remove(rest.begin(), rest.end(), id), rest.end());
+				for (int other : rest) {
+					level.world->removePlayer(other);
+				}
+				level.objects.remove(transport);
+				ride({id});
+				const bool lives = level.world->playerInfo(id, info) && info.alive;
+				std::fprintf(stderr, "  seat %zu alone at 150 m: %s, %s, %.1f m over the ground\n", seat, out ? "pod" : "refused", lives ? "alive" : "dead",
+					info.position.y - level.world->terrainHeight(info.position.x, info.position.z));
+				CHECK(out && lives && std::fabs(info.position.y - level.world->terrainHeight(info.position.x, info.position.z)) < 1);
+				clearEscape(level, transport, {id});
+			}
+			for (const bool deck : {false, true}) {
+				int first = 0, last = 0;
+				const physics::Vec3 floor = deck ? pad : physics::Vec3 {off.x, ground, off.z};
+				for (int height = 1; height <= 14; ++height) {
+					if (const uint32_t again = deck ? deckTransport(level, own) : 0) { // its spawner's next
+						level.objects.remove(again);
+						level.run(1);
+					}
+					const uint32_t transport = createTransport(level, name, floor + physics::Vec3 {0, static_cast<float>(height), 0}, {});
+					const std::vector<int> crew = boardTransport(level, transport, 8, false);
+					CHECK(crew.size() == seatCount && level.world->hitPoints(transport) > 0);
+					std::string seats;
+					int launched = 0;
+					for (int id : crew) {
+						const bool out = level.world->launchPod(id, true, true); // one after another in one tick
+						seats += out ? " pod" : " -";
+						launched += out;
+						CHECK(level.world->playerInfo(id, info) && level.world->ridingPod(id) == out && (info.vehicle == transport) == !out);
+					}
+					first = height == 1 ? launched : first;
+					last = launched;
+					std::fprintf(stderr, "  %2d m over %s, by seat:%s\n", height, deck ? "its own pad's parked place" : "the ground", seats.c_str());
+					clearEscape(level, transport, crew);
+				}
+				CHECK(first == 0 && last > 0); // the room under the launchers does bar and does clear
+			}
+			// A crew out in one tick, its transport then left alone (-1: taken away) or wrecked over the pods.
+			for (const int wait : {-1, 0, 1, 3, 6, 15, 30, 45}) {
+				const uint32_t transport = createTransport(level, name, {off.x, ground + 100, off.z}, {});
+				const std::vector<int> crew = boardTransport(level, transport, 8, false);
+				std::vector<int> out;
+				std::map<int, uint32_t> soldiers;
+				for (int id : crew) {
+					if (level.world->launchPod(id, true, true) && level.world->playerInfo(id, info)) {
+						out.push_back(id);
+						soldiers[id] = info.soldier;
+					}
+				}
+				CHECK(!out.empty());
+				if (wait < 0) {
+					for (int id : crew) {
+						if (!soldiers.count(id)) {
+							level.world->removePlayer(id);
+						}
+					}
+					level.objects.remove(transport);
+				} else if (wait > 0) {
+					level.run(wait / 30.0f);
+					level.world->applyDamage(transport, 1e6f);
+					CHECK(level.world->hitPoints(transport) <= 0);
+				}
+				ride(out);
+				int alive = 0;
+				for (int id : out) {
+					const bool lives = level.world->playerInfo(id, info) && info.alive;
+					alive += lives;
+					if (!lives) {
+						hurts.dead.push_back({std::string(name) + " wait " + std::to_string(wait), soldiers[id]});
+					}
+				}
+				std::fprintf(stderr, "  %s: %zu of %zu out by pod, %d alive on the ground\n",
+					wait < 0 ? "taken away" : wait == 0 ? "left to fall" : ("wrecked " + std::to_string(wait) + " ticks after").c_str(), out.size(), crew.size(), alive);
+				clearEscape(level, transport, crew);
+			}
+		}
+		hurts.print(level);
+	}
 }
