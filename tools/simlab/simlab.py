@@ -35,7 +35,7 @@ SOURCE = HERE.parents[1]
 PARSERS = HERE / "parsers"
 
 TICKS = 30               # the simulation's ticks a second
-MAX_JOBS = 4
+MAX_JOBS, JOBS = 4, 3      # rounds at once: at most, and without --jobs; a machine may set its own (machine_jobs)
 MIN_FREE = 15 << 30      # below this no round starts
 NICE = 15
 POLL = 0.2
@@ -1366,11 +1366,34 @@ def default_root():
     return work / "simlab"
 
 
-def number_between(low, high):
+def machine_jobs():
+    """This machine's own number of rounds at once, None where it has none. It is no part of a round's conditions."""
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "simlab.json"
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    try:
+        given = json.loads(text)
+    except ValueError as error:
+        raise Error(f"{path}: {error}")
+    need(isinstance(given, dict) and set(given) == {"jobs"}, f'{path}: {{"jobs": <number>}} and nothing else')
+    cores = os.cpu_count() or 1
+    need(type(given["jobs"]) is int and 1 <= given["jobs"] <= cores, f"{path}: jobs: from 1 to {cores}, this machine's cores")
+    return given["jobs"]
+
+
+def allowed_jobs(asked):
+    limit = machine_jobs()
+    need((asked or 1) <= (limit or MAX_JOBS), f"--jobs: from 1 to {limit or MAX_JOBS}")
+    return asked or limit or JOBS
+
+
+def number_between(low, high=None):
     def parse(text):
         value = int(text)
-        if not low <= value <= high:
-            raise argparse.ArgumentTypeError(f"from {low} to {high}")
+        if value < low or high is not None and value > high:
+            raise argparse.ArgumentTypeError(f"from {low} to {high}" if high is not None else f"{low} or more")
         return value
     return parse
 
@@ -1384,7 +1407,7 @@ def main(argv=None):
     command.add_argument("--yes", action="store_true")
     command.add_argument("--retry-failed", action="store_true")
     command = commands.add_parser("run", help="run the queue; Ctrl-C is safe")
-    command.add_argument("--jobs", type=number_between(1, MAX_JOBS), default=3)
+    command.add_argument("--jobs", type=number_between(1), help="rounds at once (default: this machine's setting, else 3)")
     command = commands.add_parser("status")
     command.add_argument("series", nargs="?")
     commands.add_parser("pause", help="stop the rounds where they are and start no others")
@@ -1394,7 +1417,7 @@ def main(argv=None):
     command = commands.add_parser("audit", help="run finished rounds again and compare how they ended")
     command.add_argument("series")
     command.add_argument("--count", type=number_between(1, 1000), required=True)
-    command.add_argument("--jobs", type=number_between(1, MAX_JOBS), default=3)
+    command.add_argument("--jobs", type=number_between(1), help="rounds at once (default: this machine's setting, else 3)")
     options = parser.parse_args(argv)
     lab = None
     try:
@@ -1402,7 +1425,7 @@ def main(argv=None):
         if options.command == "submit":
             return submit(lab, options.spec, options.yes, options.retry_failed)
         if options.command == "run":
-            return 0 if Dispatcher(lab, options.jobs).work() else 1
+            return 0 if Dispatcher(lab, allowed_jobs(options.jobs)).work() else 1
         if options.command == "status":
             return status(lab, options.series)
         if options.command == "pause":
@@ -1415,7 +1438,7 @@ def main(argv=None):
             return 0
         if options.command == "compare":
             return compare(lab, options.series)
-        return audit(lab, options.series, options.count, options.jobs)
+        return audit(lab, options.series, options.count, allowed_jobs(options.jobs))
     except (Error, OSError, sqlite3.Error) as error:
         print(f"simlab: {error}", file=sys.stderr)
         return 2

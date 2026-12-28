@@ -7,7 +7,7 @@ or later, standard library only; macOS (`otool`) or another POSIX system.
 ```sh
 python3 tools/simlab/simlab.py submit spec.json         # check the description, show what it needs
 python3 tools/simlab/simlab.py submit spec.json --yes   # queue it (--retry-failed: the failed rounds too)
-python3 tools/simlab/simlab.py run [--jobs 3]           # run the queue, 4 rounds at once at most; Ctrl-C is safe
+python3 tools/simlab/simlab.py run [--jobs 3]           # run the queue, 4 rounds at once at most (see below); Ctrl-C is safe
 python3 tools/simlab/simlab.py status [series]
 python3 tools/simlab/simlab.py pause                    # stops the rounds where they are (memory stays taken)
 python3 tools/simlab/simlab.py resume
@@ -18,6 +18,19 @@ python3 tools/simlab/simlab.py audit series --count 5   # run finished rounds ag
 The queue and the logs are in the workspace's `work/simlab`, else where `--root`
 or `SIMLAB_ROOT` says. Nothing there is deleted by itself. `run` starts no round
 with less than 15 GiB free. It doesn't look at the power source: pause by hand.
+
+`run` and `audit` run 3 rounds at once, and 4 at most. A machine that can take more (or
+should take fewer) says so outside the repository, in `~/.config/simlab.json`
+(`$XDG_CONFIG_HOME/simlab.json` where that is set):
+
+```json
+{"jobs": 8}
+```
+
+That is then both the most and what is used without `--jobs`; `--jobs` still asks for fewer.
+From 1 to the number of the machine's cores; anything else in the file is an error, and no
+round starts. How many ran at once is kept with each attempt but is no part of a round's
+key, so results made with another number are used again.
 
 ## The description
 

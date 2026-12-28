@@ -56,6 +56,9 @@ class Case(unittest.TestCase):
         for name, text in (("old", fake), ("new", fake.replace("ARM = 0", "ARM = 1"))):
             (self.top / name).write_text(f"#!{sys.executable}\n{text}")
             (self.top / name).chmod(0o755)
+        environment = mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.top / "config"))  # not this machine's own settings
+        environment.start()
+        self.addCleanup(environment.stop)
         for name, value in (("disk_free", lambda root: PLENTY), ("POLL", 0.02)):
             patch = mock.patch.object(simlab, name, value)
             patch.start()
@@ -358,6 +361,70 @@ class Rounds(Case):
         (self.top / "old").write_text("another build")
         self.simlab("run")
         self.assertEqual(self.states(), ["done"] * 4)
+
+
+class Jobs(Case):
+    def machine(self, text):
+        (self.top / "config").mkdir(exist_ok=True)
+        (self.top / "config/simlab.json").write_text(text)
+
+    def used(self):
+        return self.query("SELECT jobs FROM attempt ORDER BY id DESC LIMIT 1")[0][0]
+
+    def test_without_a_setting(self):
+        self.simlab("submit", self.spec(bot_seeds="42"), "--yes")
+        for command in (("run",), ("audit", "s1", "--count", 1)):
+            self.assertIn("--jobs: from 1 to 4", self.simlab(*command, "--jobs", 5, code=2))
+            self.simlab(*command)
+            self.assertEqual(self.used(), 3)
+        self.simlab("audit", "s1", "--count", 1, "--jobs", 4)
+        self.assertEqual(self.used(), 4)
+
+    def test_the_machines_own(self):
+        self.machine('{"jobs": 8}')
+        with mock.patch.object(simlab.os, "cpu_count", lambda: 8):
+            self.simlab("submit", self.spec(bot_seeds="42"), "--yes")
+            for command in (("run",), ("audit", "s1", "--count", 1)):
+                self.assertIn("--jobs: from 1 to 8", self.simlab(*command, "--jobs", 9, code=2))
+                self.simlab(*command)
+                self.assertEqual(self.used(), 8)
+            self.simlab("audit", "s1", "--count", 1, "--jobs", 2)
+            self.assertEqual(self.used(), 2)
+            # Fewer than the usual number is a limit as well.
+            self.machine('{"jobs": 2}')
+            self.assertIn("--jobs: from 1 to 2", self.simlab("audit", "s1", "--count", 1, "--jobs", 3, code=2))
+            self.simlab("audit", "s1", "--count", 1)
+            self.assertEqual(self.used(), 2)
+
+    def test_eight_at_once_and_the_same_key(self):
+        self.simlab("submit", self.spec(["sleep 1"], bot_seeds="42-45"), "--yes")
+        self.machine('{"jobs": 8}')
+        most = []
+        start = simlab.Dispatcher.start
+
+        def starting(dispatcher, *arguments):
+            start(dispatcher, *arguments)
+            most.append(len(dispatcher.running))
+        with mock.patch.object(simlab.os, "cpu_count", lambda: 8), mock.patch.object(simlab.Dispatcher, "start", starting):
+            self.simlab("run")
+        self.assertEqual((max(most), self.states()), (8, ["done"] * 8))
+        self.machine('{"jobs": 1}')
+        self.assertIn("8 done", self.simlab("submit", self.spec(["sleep 1"], bot_seeds="42-45"), "--yes"))
+
+    def test_a_broken_setting(self):
+        self.simlab("submit", self.spec(bot_seeds="42"), "--yes")
+        with mock.patch.object(simlab.os, "cpu_count", lambda: 8):
+            for text in ("", "8", "{}", '{"jobs": 0}', '{"jobs": 9}', '{"jobs": -1}', '{"jobs": true}', '{"jobs": 2.0}', '{"jobs": "8"}',
+                         '{"jobs": null}', '{"jobs": 8, "job": 4}'):
+                with self.subTest(text):
+                    self.machine(text)
+                    self.assertIn("simlab.json", self.simlab("run", code=2))
+                    self.assertIn("simlab.json", self.simlab("run", "--jobs", 1, code=2))
+        self.assertEqual(self.attempts(), 0)
+        self.simlab("status")  # needs no jobs
+        for jobs in ("0", "-1", "x"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                simlab.main(["--root", str(self.root), "run", "--jobs", jobs])
 
 
 class Repeats(Case):
