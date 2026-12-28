@@ -7,6 +7,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <random>
 #include <vector>
 
 namespace physics = dice::hfe::physics;
@@ -587,6 +589,65 @@ TEST(CollisionWorld_SegmentCapsuleCrossings)
 	CHECK(std::fabs(roots[0] - 0.1f) < 1e-4f);
 	CHECK(physics::segmentCapsuleCrossings({-1, 1.2f, 0}, {1, 1.2f, 0}, {0, 0, 0}, {0, 1, 0}, 0.1f, roots) == 0);
 	CHECK(physics::segmentCapsuleCrossings({-1, 0.5f, 0}, {-0.2f, 0.5f, 0}, {0, 0, 0}, {0, 1, 0}, 0.1f, roots) == 0);
+}
+
+// The search as first written, each distance worked out where it is asked
+// for: the crossings are the same to the last bit, whatever the segments.
+TEST(CollisionWorld_SegmentCapsuleCrossingsBitForBit)
+{
+	using physics::Vec3;
+	const auto plain = [](const Vec3& a, const Vec3& b, const Vec3& e0, const Vec3& e1, float radius, float roots[2]) {
+		const auto f = [&](float t) {
+			const Vec3 p = a + (b - a) * t;
+			const Vec3 ab = e1 - e0;
+			const float length2 = physics::dot(ab, ab);
+			const float s = length2 > 0 ? std::clamp(physics::dot(p - e0, ab) / length2, 0.0f, 1.0f) : 0.0f;
+			return std::sqrt(physics::lengthSquared(p - (e0 + ab * s))) - radius;
+		};
+		float lo = 0, hi = 1;
+		for (int i = 0; i < 40; ++i) {
+			const float m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+			(f(m1) < f(m2) ? hi : lo) = f(m1) < f(m2) ? m2 : m1;
+		}
+		const float middle = (lo + hi) * 0.5f;
+		if (f(middle) >= 0) {
+			return 0;
+		}
+		int n = 0;
+		for (const float end : {0.0f, 1.0f}) {
+			if (f(end) > 0) {
+				float inside = middle, outside = end;
+				for (int i = 0; i < 40; ++i) {
+					const float mid = (inside + outside) * 0.5f;
+					(f(mid) < 0 ? inside : outside) = mid;
+				}
+				roots[n++] = (inside + outside) * 0.5f;
+			}
+		}
+		return n;
+	};
+	std::mt19937 random(2142);
+	int seen[3] = {};
+	for (int i = 0; i < 20000; ++i) {
+		// Near and far from the origin; every fourth on a grid, for ties, parallels and segments without a length.
+		const float centre = i % 2 ? 0.0f : 700.0f;
+		const auto number = [&] {
+			const float x = static_cast<float>(random() % 4001) / 1000.0f - 2.0f;
+			return centre + (i % 4 == 3 ? std::round(x) : x);
+		};
+		const auto point = [&] {
+			const float x = number(), y = number(), z = number();
+			return Vec3 {x, y, z};
+		};
+		const Vec3 a = point(), b = point(), e0 = point(), e1 = point();
+		const float radius = static_cast<float>(random() % 1500) / 1000.0f;
+		float expected[2] = {-1, -1}, roots[2] = {-1, -1};
+		const int n = plain(a, b, e0, e1, radius, expected);
+		CHECK(physics::segmentCapsuleCrossings(a, b, e0, e1, radius, roots) == n);
+		CHECK(std::memcmp(roots, expected, sizeof roots) == 0);
+		++seen[n];
+	}
+	CHECK(seen[0] > 1000 && seen[1] > 1000 && seen[2] > 1000);
 }
 
 // The look (0x0058a6d0): standing, a turn twists the head and the body

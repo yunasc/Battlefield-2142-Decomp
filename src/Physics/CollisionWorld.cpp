@@ -373,7 +373,11 @@ int segmentCapsuleCrossings(const Vec3& a, const Vec3& b, const Vec3& e0, const 
 	float lo = 0, hi = 1;
 	for (int i = 0; i < 40; ++i) {
 		const float m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-		(f(m1) < f(m2) ? hi : lo) = f(m1) < f(m2) ? m2 : m1;
+		if (f(m1) < f(m2)) {
+			hi = m2;
+		} else {
+			lo = m1;
+		}
 	}
 	const float tMin = (lo + hi) * 0.5f;
 	if (f(tMin) >= 0) {
