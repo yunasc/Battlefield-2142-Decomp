@@ -8640,6 +8640,17 @@ world::Object* GameWorld::spawnSoldier(Player& player)
 		return nullptr;
 	}
 	std::vector<world::Object*> choices = selectedTitan ? chosen : !chosen.empty() ? chosen : points.empty() ? fallback : points;
+	if (player.ai && m_gameMode == "gpm_ti" && selectedGroup && !selectedGroup->mobileObject && m_botGroundSpawnTest) {
+		std::vector<world::Object*> walkable;
+		for (world::Object* point : choices) {
+			if (m_botGroundSpawnTest({point->position().x, point->position().y, point->position().z})) {
+				walkable.push_back(point);
+			}
+		}
+		if (!walkable.empty()) {
+			choices = std::move(walkable);
+		}
+	}
 	// Points with someone standing on them wait (0x005b24f0's last test);
 	// when all of them have, the rewrite takes one anyway.
 	std::vector<world::Object*> clear;

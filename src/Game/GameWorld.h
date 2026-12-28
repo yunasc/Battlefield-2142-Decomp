@@ -1162,6 +1162,8 @@ public:
 	// each scattered spawn try of a bot (0x005b2200's AI flag) must pass it;
 	// the bot manager sets its navigation mesh's polygon lookup.
 	void setAiSpawnTest(std::function<bool(const physics::Vec3&)> test) { m_aiSpawnTest = std::move(test); }
+	// Not retail (whose gpm_ti has no bots): a ground group's points a bot can walk from there; when none is, all stay.
+	void setBotGroundSpawnTest(std::function<bool(const physics::Vec3&)> test) { m_botGroundSpawnTest = std::move(test); }
 	// Joins a squad of the player's team (0 leaves), false when full;
 	// a new squad's first member leads it.
 	// `kicked`: the squad's leader removed him (2/0x14, not 2/0x15).
@@ -4751,7 +4753,7 @@ private:
 	// (0x005b2200 / 0x005b1e70; see spawnAtSquad).
 	bool scatterFrom(const physics::Vec3& base, float heading, const physics::Vec3& faceTo, uint32_t ignore,
 		physics::Vec3& feet, float& yaw, bool* prone, bool ai = false, bool pod = false);
-	std::function<bool(const physics::Vec3&)> m_aiSpawnTest;
+	std::function<bool(const physics::Vec3&)> m_aiSpawnTest, m_botGroundSpawnTest;
 	struct ProjectileView {
 		uint32_t serial = 0;    // the round (Projectile::serial)
 		physics::Vec3 offset;   // the camera's place on the round

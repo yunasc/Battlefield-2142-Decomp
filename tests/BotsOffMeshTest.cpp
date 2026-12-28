@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace dice::hfe;
@@ -596,3 +597,139 @@ TEST(Bots_CerbereHarborFavReachesTheMesh)
 	unsetenv("BF2142_BOT_SEED");
 }
 
+
+// The spawn filter's bounds on Suez_Canal gpm_ti 48: which points `count` players put into a group take, in order.
+namespace {
+
+struct FilterCase {
+	const char* mode = "gpm_ti";
+	bool ai = true, mesh = true, enhanced = false, offMesh = false, titan = false;
+};
+
+struct FilterRun {
+	std::vector<std::string> taken; // each spawn's nearest point, in order
+	int off = 0, failed = 0;        // spawns at a point off the mesh; none at all
+	float farthest = 0;             // from its point
+};
+
+// group: a control point's (with setGroup), or the team's Titan's with controlPoint 0
+FilterRun filterRun(const char* gameDir, const char* mod, const FilterCase& c, int team, int controlPoint, uint32_t templateGroup, int count)
+{
+	FilterRun result;
+	TitanLevel level(gameDir, "Suez_Canal", 48, true, mod);
+	CHECK(level.loaded);
+	if (!level.loaded) return result;
+	std::vector<uint8_t> qtr, clb;
+	CHECK(level.files.readFile("Levels/Suez_Canal/AIPathFinding/Infantry.qtr", qtr));
+	CHECK(level.files.readFile("Levels/Suez_Canal/AIPathFinding/Infantry.clb", clb));
+	const auto mesh = ai::parseNavMesh(qtr, clb);
+	CHECK(mesh.has_value());
+	if (!mesh) return result;
+	game::BotSettings settings;
+	settings.enhanced = &c.enhanced;
+	settings.botOffMesh = &c.offMesh;
+	settings.botTitan = &c.titan;
+	game::BotManager bots(*level.world, settings);
+	bots.setNavMesh(c.mesh ? &*mesh : nullptr);
+	int group = -1;
+	std::vector<uint32_t> ids;
+	for (const auto& g : level.world->spawnGroups(team)) {
+		if (controlPoint ? !g.mobileObject && g.controlPoint == controlPoint && g.templateGroup == templateGroup
+						 : g.mobileObject && level.titan(team) && g.mobileObject == level.titan(team)->object) {
+			group = g.id;
+			ids = g.points;
+		}
+	}
+	CHECK(group >= 0);
+	level.world->setGameMode(c.mode);
+	for (int i = 0; i < count; ++i) {
+		const int id = level.world->addPlayer("F" + std::to_string(i), team, c.ai);
+		level.world->setSpawnGroupChoice(id, group);
+		game::GameWorld::PlayerInfo info;
+		if (!level.world->spawnSoldier(id) || !level.world->playerInfo(id, info)) {
+			++result.failed;
+			result.taken.push_back("-");
+			continue;
+		}
+		const world::Object* nearest = nullptr;
+		float best = 1e9f;
+		for (const uint32_t p : ids) {
+			const world::Object* o = level.objects.find(p);
+			if (!o) continue;
+			const float d = std::sqrt(physics::lengthSquared(info.position - physics::Vec3 {o->position().x, o->position().y, o->position().z}));
+			if (d < best) {
+				best = d;
+				nearest = o;
+			}
+		}
+		CHECK(nearest != nullptr);
+		if (!nearest) continue;
+		result.farthest = std::max(result.farthest, best);
+		result.taken.push_back(nearest->objectTemplate()->name());
+		result.off += mesh->findPolygon({nearest->position().x, nearest->position().y, nearest->position().z}) < 0;
+	}
+	return result;
+}
+
+} // namespace
+
+TEST(Bots_GroundSpawnFilterBounds)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	const char* remaster = "mods/Project_Remaster_v17_Final";
+	const auto say = [](const char* what, const FilterRun& r) {
+		std::map<std::string, int> count;
+		for (const std::string& name : r.taken) ++count[name];
+		std::fprintf(stderr, "  %-34s spawned %zu, failed %d, off the mesh %d, farthest %.2f m:", what, r.taken.size() - r.failed, r.failed, r.off, r.farthest);
+		for (const auto& [name, n] : count) std::fprintf(stderr, " %s %d", name.c_str() + std::min<size_t>(name.size(), 10), n);
+		std::fprintf(stderr, "\n");
+	};
+	FilterCase none; // no mesh given: no filter
+	none.mesh = false;
+	for (const auto& [team, cp, sub] : {std::tuple {2, 902, 0u}, std::tuple {1, 907, 0u}}) {
+		const auto run = [&, team = team, cp = cp, sub = sub](const FilterCase& c) { return filterRun(gameDir, remaster, c, team, cp, sub, 30); };
+		const FilterRun before = run(none), with = run({});
+		say("no filter", before);
+		say("gpm_ti, Retail", with);
+		CHECK(before.off > 0 && before.failed == 0);
+		CHECK(with.off == 0 && with.failed == 0);
+		// Everywhere else the very same points in the same order.
+		FilterCase c;
+		c.ai = false;
+		FilterCase human = none;
+		human.ai = false;
+		CHECK(run(c).taken == run(human).taken);
+		c = {};
+		c.enhanced = c.offMesh = true;
+		CHECK(run(c).taken == before.taken);
+		c = {};
+		c.enhanced = c.titan = true;
+		CHECK(run(c).taken == before.taken);
+		c = {};
+		c.enhanced = true; // Enhanced on, both switches off: as Retail
+		CHECK(run(c).taken == with.taken);
+		c = {};
+		c.offMesh = c.titan = true; // the switches without Enhanced: as Retail
+		CHECK(run(c).taken == with.taken);
+		for (const char* mode : {"gpm_cq", "gpm_sp", "gpm_coop"}) {
+			c = {};
+			c.mode = mode;
+			FilterCase d = none;
+			d.mode = mode;
+			CHECK(run(c).taken == run(d).taken);
+		}
+	}
+	// A group wholly on the mesh.
+	CHECK(filterRun(gameDir, remaster, {}, 2, 902, 5, 10).taken == filterRun(gameDir, remaster, none, 2, 902, 5, 10).taken);
+	// The Titan's deck, off the infantry mesh, stays a choice.
+	const FilterRun deck = filterRun(gameDir, remaster, {}, 2, 0, 0, 10);
+	say("the Titan's group", deck);
+	CHECK(deck.failed == 0 && deck.farthest < 3);
+	CHECK(deck.taken == filterRun(gameDir, remaster, none, 2, 0, 0, 10).taken);
+	// The original's mesh misses the whole PAC base: nobody is left out.
+	const FilterRun vanilla = filterRun(gameDir, nullptr, {}, 1, 907, 0, 30);
+	say("vanilla's PAC base", vanilla);
+	CHECK(vanilla.failed == 0 && vanilla.off == 30);
+	CHECK(vanilla.taken == filterRun(gameDir, nullptr, none, 1, 907, 0, 30).taken);
+}

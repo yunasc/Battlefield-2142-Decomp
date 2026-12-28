@@ -1028,8 +1028,13 @@ void BotManager::setNavMesh(const ai::NavMesh* mesh)
 	// map, 0x101394d4 slots 4 and 0x30): a point on the navigation mesh.
 	if (mesh) {
 		m_world.setAiSpawnTest([mesh](const physics::Vec3& at) { return mesh->findPolygon(toAi(at)) >= 0; });
+		// Off the mesh a bot walks only with groundWalk's switches (BotsTitan.cpp), read live.
+		m_world.setBotGroundSpawnTest([this, mesh](const physics::Vec3& at) {
+			return m_settings.offMeshWalk() || m_settings.titanPlay() || mesh->findPolygon(toAi(at)) >= 0;
+		});
 	} else {
 		m_world.setAiSpawnTest({});
+		m_world.setBotGroundSpawnTest({});
 	}
 }
 
@@ -1040,6 +1045,7 @@ BotManager::~BotManager()
 	m_world.autoControllerRound = {};
 	if (m_navMesh) {
 		m_world.setAiSpawnTest({});
+		m_world.setBotGroundSpawnTest({});
 	}
 	if (m_source && m_source->manager == this) {
 		m_source->manager = nullptr;
