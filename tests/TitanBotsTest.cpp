@@ -782,6 +782,352 @@ TEST(Titan_BotsLeaveOwnTitanHullLedge)
 	}
 }
 
+namespace {
+
+constexpr const char* kRemaster = "mods/Project_Remaster_v17_Final";
+
+// A soldier with a kit of these weapons alone, set down at a place.
+int armed(TitanLevel& level, const std::string& name, int team, bool bot, const std::vector<std::string>& weapons, const physics::Vec3& at)
+{
+	const int id = level.world->addPlayer(name, team, bot);
+	if (!weapons.empty()) {
+		world::ObjectTemplate* kit = level.templates.create("Kit", "test_kit_" + name);
+		for (const std::string& weapon : weapons) {
+			kit->children().push_back({weapon, {}, {}});
+		}
+		level.world->setKit(id, "test_kit_" + name, "us_light_soldier");
+	}
+	CHECK(level.world->spawnSoldier(id));
+	game::GameWorld::PlayerInfo info;
+	CHECK(level.world->playerInfo(id, info));
+	CHECK(level.world->setSoldierPosition(info.soldier, at));
+	return id;
+}
+
+// Players never spawned, until the next one's number makes it a hunter of boarders (two defenders in three).
+void nextIsHunter(TitanLevel& level, int team)
+{
+	while (level.world->addPlayer("Pad", team, false) % 3 == 2) {
+	}
+}
+
+game::GameWorld::WeaponAmmo ammoOf(const TitanLevel& level, int id, const std::string& weapon)
+{
+	for (const auto& w : level.world->weaponAmmo(id)) {
+		if (w.weapon == weapon) return w;
+	}
+	return {};
+}
+
+// Spots of a Titan's open deck in a line, all clear to each other at eye height: a shooter's, one `gap` from it (0:
+// none asked for), and a target's `far` from it.
+struct DeckLine {
+	bool found = false;
+	physics::Vec3 shooter, between, target;
+};
+DeckLine deckLine(const TitanLevel& level, const std::vector<physics::Vec3>& spots, uint32_t titan, int team, float far, float gap)
+{
+	const auto clear = [&](const physics::Vec3& a, const physics::Vec3& b) {
+		float fraction = 1;
+		return !level.world->titanLocalRay(titan, team, level.world->titanToLocal(titan, a + physics::Vec3 {0, 1.5f, 0}),
+			level.world->titanToLocal(titan, b + physics::Vec3 {0, 1.2f, 0}), fraction);
+	};
+	for (const physics::Vec3& a : spots) {
+		for (const physics::Vec3& b : spots) {
+			const physics::Vec3 d = b - a;
+			const float length = std::sqrt(physics::lengthSquared(d));
+			if (std::abs(length - far) > 0.5f || std::abs(d.y) > 0.3f || !clear(a, b)) continue;
+			if (gap <= 0) return {true, a, a, b};
+			for (const physics::Vec3& c : spots) {
+				const float along = physics::dot(c - a, d) / length;
+				if (std::abs(along - gap) < 0.4f && physics::lengthSquared(c - a - d * (along / length)) < 0.1f * 0.1f) return {true, a, c, b};
+			}
+		}
+	}
+	return {};
+}
+
+} // namespace
+
+// A defender after a boarder below decks, the transport parked on its way (the grid is the Titan's mesh alone):
+// it goes round it, where it used to push against it for minutes. The places are a recorded round's.
+TEST(Titan_BotDefenderGoesRoundParkedTransport)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, kRemaster);
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::BotSettings settings;
+	loadAircraftAi(level, settings);
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	game::GameWorld::VehicleInfo transport {};
+	int team = 0;
+	for (const auto& v : level.world->vehicleList()) {
+		const world::Object* object = level.objects.find(v.object);
+		if (!object || !object->objectTemplate() || object->objectTemplate()->name() != "as_at_spawn") continue;
+		for (const int side : {1, 2}) {
+			const physics::Vec3 local = level.world->titanToLocal(level.world->titanOf(side), v.position);
+			if (std::abs(local.x) < 40 && std::abs(local.z) < 100 && std::abs(local.y) < 30) {
+				transport = v;
+				team = side;
+			}
+		}
+	}
+	CHECK(team != 0);
+	if (!team) return;
+	const uint32_t titan = level.world->titanOf(team);
+	// The shield down, as for any boarding: up, it kills who is aboard.
+	level.world->setHitPoints(titan, level.titan(team)->maxHitPoints * 0.59f);
+	level.run(1);
+	nextIsHunter(level, team);
+	const int id = armed(level, "Hunter", team, true, {}, level.world->titanToWorld(transport.object, {-11.4f, 0.9f, -17.3f}));
+	CHECK(id % 3 != 0);
+	const int prey = armed(level, "Prey", 3 - team, false, {}, level.world->titanToWorld(transport.object, {8.9f, -15.2f, -18.1f}));
+	const physics::Vec3 parkedAt = level.world->titanToLocal(titan, transport.position);
+	// By the transport: where it was, and how long it made no metre's way there, whatever it was at.
+	int beside = 0, stalled = 0, worst = 0, huntedPast = 0, fought = 0, shots = 0;
+	bool parked = true, alive = true;
+	physics::Vec3 held;
+	float fromPrey = 0, nearest = 1e9f;
+	int rounds = -1;
+	level.afterTick = [&] {
+		bots.update(1 / 30.0f);
+		game::GameWorld::PlayerInfo info, target;
+		alive = alive && level.world->playerInfo(prey, target) && target.alive && level.world->playerInfo(id, info) && info.alive && !info.vehicle;
+		if (!alive) return;
+		level.world->setHitPoints(target.soldier, 100);
+		level.world->setHitPoints(info.soldier, 100);
+		for (const auto& v : level.world->vehicleList()) {
+			if (v.object == transport.object) {
+				parked = parked && physics::lengthSquared(level.world->titanToLocal(titan, v.position) - parkedAt) < 1;
+			}
+		}
+		const physics::Vec3 at = level.world->titanToLocal(transport.object, info.position + physics::Vec3 {0, 1, 0});
+		const bool by = at.x > transport.boxMin.x - 1.5f && at.x < transport.boxMax.x + 1.5f && at.z > transport.boxMin.z - 1.5f
+			&& at.z < transport.boxMax.z + 1.5f && at.y > transport.boxMin.y - 1 && at.y < transport.boxMax.y + 1;
+		beside += by;
+		const physics::Vec3 local = level.world->titanToLocal(titan, info.position);
+		if (!by || physics::lengthSquared(local - held) > 1) {
+			held = local;
+			stalled = 0;
+		}
+		worst = std::max(worst, ++stalled);
+		fromPrey = std::sqrt(physics::lengthSquared(info.position - target.position));
+		nearest = std::min(nearest, fromPrey);
+		huntedPast += beside > 0 && !by && bots.behaviour(id) == "TitanHunt";
+		fought += bots.behaviour(id) == "Fire";
+		shots += rounds > 0 && info.roundsInMag >= 0 && info.roundsInMag < rounds && bots.behaviour(id) == "Fire";
+		rounds = info.roundsInMag;
+	};
+	level.run(60);
+	std::fprintf(stderr, "  beside the transport %.1f s, held there %.1f s at most; hunted on past it %.1f s, fought %.1f s with %d shots, %.1f m from him at the nearest\n",
+		beside / 30.0f, worst / 30.0f, huntedPast / 30.0f, fought / 30.0f, shots, nearest);
+	CHECK(alive);
+	CHECK(parked);
+	CHECK(beside > 0);
+	CHECK(worst >= 2 * 30); // it did run into it: else there was nothing to go round
+	CHECK(worst < 12 * 30);
+	// And after him all the way: down below decks to where it sees him, and shooting.
+	CHECK(huntedPast > 5 * 30);
+	CHECK(fought > 0 && shots > 0);
+}
+
+// A defender whose best weapon by the AI's strengths is a thrown gadget with a magazine it can never load fights on
+// with its gun once that is thrown; and one that shoots or reloads holds its place, however long.
+TEST(Titan_BotDefenderFightsOnAfterItsGadgetIsSpent)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, kRemaster);
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::BotSettings settings;
+	loadAircraftAi(level, settings);
+	settings.viewDistance = 300;
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	const uint32_t titan = level.world->titanOf(2);
+	level.world->setHitPoints(titan, level.titan(2)->maxHitPoints * 0.59f); // the shield down
+	level.run(1);
+	// In the gadget's range (10 to 40 m), short of the rifle's.
+	const DeckLine line = deckLine(level, bots.titanLandingSpots(2, 1), titan, 2, 14, 0);
+	CHECK(line.found);
+	if (!line.found) return;
+	const physics::Vec3 up {0, 0.3f, 0};
+	nextIsHunter(level, 2);
+	const int id = armed(level, "Defender", 2, true, {"eu_handgun", "eu_sni", "unl_motionsensor"}, line.shooter + up);
+	const int prey = armed(level, "Boarder", 1, false, {}, line.target + up);
+	CHECK(ammoOf(level, id, "unl_motionsensor").inMag == 1);
+	// A request to fire is the bot's input; a shot, a round gone from the gun's magazine.
+	float t = 0, thrownAt = -1, shotAt = -1;
+	int requests = 0, shots = 0, away = 0, longest = 0, rounds = 0;
+	bool alive = true;
+	level.afterTick = [&] {
+		bots.update(1 / 30.0f);
+		t += 1 / 30.0f;
+		game::GameWorld::PlayerInfo info, target;
+		alive = alive && level.world->playerInfo(prey, target) && target.alive && level.world->playerInfo(id, info) && info.alive;
+		if (!alive) return;
+		level.world->setHitPoints(target.soldier, 100);
+		if (thrownAt < 0 && ammoOf(level, id, "unl_motionsensor").inMag == 0) thrownAt = t;
+		const int left = ammoOf(level, id, "eu_handgun").inMag;
+		if (thrownAt >= 0) {
+			requests += info.inHandSlot == 2 && bots.lastInputFor(id).fire;
+			if (left < rounds) {
+				++shots;
+				shotAt = shotAt < 0 ? t : shotAt;
+			}
+		}
+		rounds = left;
+		away = shotAt >= 0 && bots.behaviour(id) != "Fire" && bots.behaviour(id) != "Change" ? away + 1 : 0;
+		longest = std::max(longest, away);
+	};
+	level.run(40);
+	std::fprintf(stderr, "  gadget thrown at %.1f s, the handgun's first shot at %.1f s; %d ticks asking for fire, %d shots; away from the fight %.1f s at most\n",
+		thrownAt, shotAt, requests, shots, longest / 30.0f);
+	CHECK(alive);
+	CHECK(thrownAt >= 0);
+	CHECK(shotAt >= 0 && shotAt < thrownAt + 10);
+	CHECK(shots > 5);
+	CHECK(longest < 30); // (a break is 4 s)
+}
+
+// A defender with a mate in its line of fire never gets a shot: it moves on instead of standing behind him for good.
+TEST(Titan_BotDefenderWithoutAShotMovesOn)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, kRemaster);
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	game::BotSettings settings;
+	loadAircraftAi(level, settings);
+	settings.viewDistance = 300;
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	const uint32_t titan = level.world->titanOf(2);
+	level.world->setHitPoints(titan, level.titan(2)->maxHitPoints * 0.59f); // the shield down
+	level.run(1);
+	const DeckLine line = deckLine(level, bots.titanLandingSpots(2, 1), titan, 2, 12, 1.5f);
+	CHECK(line.found);
+	if (!line.found) return;
+	const physics::Vec3 up {0, 0.3f, 0};
+	nextIsHunter(level, 2);
+	const int id = armed(level, "Behind", 2, true, {"eu_handgun"}, line.shooter + up);
+	const int mate = armed(level, "InFront", 2, false, {}, line.between + up);
+	const int prey = armed(level, "Boarder", 1, false, {}, line.target + up);
+	int fight = 0, requests = 0, defending = 0;
+	bool alive = true, moved = false;
+	physics::Vec3 from;
+	float way = 0;
+	level.afterTick = [&] {
+		bots.update(1 / 30.0f);
+		game::GameWorld::PlayerInfo info, front, target;
+		alive = alive && level.world->playerInfo(prey, target) && target.alive && level.world->playerInfo(id, info) && info.alive
+			&& level.world->playerInfo(mate, front) && front.alive;
+		if (!alive) return;
+		level.world->setHitPoints(target.soldier, 100);
+		const std::string behaviour = bots.behaviour(id);
+		if (!moved) {
+			fight += behaviour == "Fire";
+			requests += bots.lastInputFor(id).fire;
+			moved = fight > 5 * 30 && behaviour == "TitanDefend";
+			from = level.world->titanToLocal(titan, info.position);
+			return;
+		}
+		defending += behaviour == "TitanDefend";
+		way = std::max(way, std::sqrt(physics::lengthSquared(level.world->titanToLocal(titan, info.position) - from)));
+	};
+	level.runUntil(30, [&] { return moved; }, 0.1f);
+	const int shots = 8 - ammoOf(level, id, "eu_handgun").inMag;
+	level.run(3);
+	std::fprintf(stderr, "  %.1f s in the fight, %d ticks asking for fire, %d shots; moved on %d, %.1f m in 3 s\n", fight / 30.0f, requests, shots, moved, way);
+	CHECK(alive);
+	CHECK(requests == 0 && shots == 0); // the mate does block it
+	CHECK(moved);
+	CHECK(defending > 30);
+	CHECK(way > 2);
+}
+
+// A boarder's weapon for a console is one whose rounds hurt it: not the rifle in hand whose rounds do it nothing, nor
+// a thrown gadget; with no such weapon it leaves the Titan.
+TEST(Titan_BotBoarderTakesAGunThatHurtsTheConsole)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const bool handgun : {true, false}) {
+		TitanLevel level(gameDir, "Suez_Canal", 48, true, kRemaster);
+		CHECK(level.loaded);
+		if (!level.loaded) continue;
+		game::BotSettings settings;
+		loadAircraftAi(level, settings);
+		const bool enhanced = true;
+		settings.enhanced = &enhanced;
+		settings.botTitan = &enhanced;
+		game::BotManager bots(*level.world, settings);
+		const auto* found = level.titan(2);
+		CHECK(found != nullptr);
+		if (!found) continue;
+		const uint32_t titan = found->object;
+		level.world->setHitPoints(titan, found->maxHitPoints * 0.59f);
+		level.run(1);
+		const std::vector<physics::Vec3> spots = bots.titanLandingSpots(2, 1);
+		CHECK(!spots.empty());
+		if (spots.empty()) continue;
+		std::vector<std::string> weapons {"unl_adv_sni", "unl_motionsensor"};
+		if (handgun) weapons.push_back("eu_handgun");
+		const int id = armed(level, "Boarder", 1, true, weapons, spots[spots.size() / 2] + physics::Vec3 {0, 1, 0});
+		const auto consoles = [&] {
+			float sum = 0;
+			for (const auto& p : level.world->titanParts(2, titan)) {
+				if (p.kind == game::GameWorld::TitanPartInfo::Console) sum += p.hitPoints;
+			}
+			return sum;
+		};
+		const float before = consoles();
+		// (A tick off the grid, on a stair or a drop, asks for TitanLeave too: leaving is that for a second on end.)
+		int gadget = 0, attack = 0, leaving = 0, shots = 0, rifle = 0, rounds = 0;
+		bool left = false;
+		level.afterTick = [&] {
+			bots.update(1 / 30.0f);
+			game::GameWorld::PlayerInfo info;
+			if (!level.world->playerInfo(id, info) || !info.alive) return;
+			level.world->setHitPoints(info.soldier, 100);
+			attack += bots.behaviour(id) == "TitanAttack";
+			gadget += bots.behaviour(id) == "TitanAttack" && info.inHandSlot == 4;
+			leaving = bots.behaviour(id) == "TitanLeave" ? leaving + 1 : bots.behaviour(id) == "Change" ? leaving : 0;
+			left = left || leaving > 30;
+			const int now = ammoOf(level, id, "eu_handgun").inMag;
+			shots += now < rounds;
+			rounds = now;
+			rifle = ammoOf(level, id, "unl_adv_sni").magSize - ammoOf(level, id, "unl_adv_sni").inMag;
+		};
+		level.runUntil(handgun ? 120 : 10, [&] { return consoles() < before - 100 || (!handgun && left); });
+		std::fprintf(stderr, "  handgun %d: consoles %.0f of %.0f, attacking %d ticks, handgun shots %d, rifle shots %d, gadget in hand %d, left %d\n", handgun,
+			consoles(), before, attack, shots, rifle, gadget, left);
+		CHECK(gadget == 0);
+		if (handgun) {
+			CHECK(consoles() < before - 100);
+			CHECK(shots > 0 && rifle == 0);
+			CHECK(!left);
+		} else {
+			CHECK(left);
+		}
+	}
+}
+
 // A bot on foot on the ground in gpm_ti, below the enemy Titan's control
 // point. Retail (enhanced.botTitan off): with no strategy it goes to the
 // nearest point not its team's (updateGoal's fallback), here the Titan's,

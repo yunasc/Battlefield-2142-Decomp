@@ -1479,8 +1479,10 @@ private:
 		physics::Vec3 titanAt;    // BotsTitan.cpp: where it last made a metre's way (in its Titan's frame), and when
 		float titanAtTime = 0;
 		float titanCutOffSince = -1; // aboard its own Titan off the grid or with no way to a whole part: since when
-		float titanFireFrom = -1;     // aboard the enemy's Titan: when it stopped to fire, and the break from that until
+		float titanFireFrom = -1;     // aboard a Titan: when it stopped to fire (its own: or last fired), and the break from that until
 		float titanFireRestUntil = 0;
+		std::vector<physics::Vec3> titanDetour; // its way round a parked vehicle it was stuck at (its Titan's frame), the next point last
+		float titanDetourAt = 0;                // no other is looked for before
 		bool switchedLast = false;
 		bool reloadedLast = false; // c_PIReload pressed at the last execution (a release between presses)
 		// The comm object's received radio messages (bot vt+0xa4, +0xc: a
@@ -2031,6 +2033,17 @@ private:
 	// from the gun's round for each it meets (m_titanGunWeapons), and weaponAi hands that out.
 	WeaponAi titanGunWeaponAi(const std::string& weapon) const;
 	mutable std::unordered_map<std::string, WeaponAi> m_titanGunWeapons; // by lower-case firearm name
+	// enhanced.botTitan: what a carried weapon's rounds do, from its templates (not its AI strengths), and
+	// whether it has a shot left: a magazine it can never load (reloadTime 0) counts for nothing.
+	struct TitanArm {
+		bool thrown = false, reloads = false;
+		float damage = 0, blast = 0; // a shot's, before the materials
+		int material = 0, blastMaterial = -1;
+	};
+	const TitanArm& titanArm(const std::string& weapon) const;
+	bool titanShotsLeft(const GameWorld::WeaponAmmo& ammo) const;
+	float titanPartDamage(const std::string& weapon, const GameWorld::TitanPartInfo& part) const;
+	mutable std::unordered_map<std::string, TitanArm> m_titanArms; // by firearm name
 	// A seat gun's AI weapon for the bot in that seat (enhanced.botTitan: the transports' side guns reach farther).
 	WeaponAi seatWeaponAi(const GameWorld::PlayerInfo& self, const std::string& gun) const;
 	bool titanTransportGun(const GameWorld::PlayerInfo& self, const GameWorld::SeatLayout& seat) const;
@@ -2326,6 +2339,8 @@ private:
 	std::unique_ptr<BotWorkers> m_workers;
 	int m_workerThreads = -1; // -1: BotWorkers::defaultThreads
 	long m_tick = 0;          // the updates so far
+	std::vector<physics::Vec3> titanDetour(const GameWorld::PlayerInfo& self, const TitanGrid& grid, const GameWorld::TitanInfo& titan,
+		const std::vector<float>& field, int cell) const;
 	bool titanGunWalk(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds,
 		const physics::Vec3& entry, float radius, uint32_t key, const char* behaviour);
 	bool titanWalk(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds, TitanGrid& grid,

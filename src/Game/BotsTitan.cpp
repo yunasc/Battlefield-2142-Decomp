@@ -309,6 +309,19 @@ struct BotManager::TitanGrid {
 		}
 		return best;
 	}
+	// Down a field: the cheapest neighbour, -1 with none cheaper.
+	int down(const std::vector<float>& field, int from) const
+	{
+		int to = -1;
+		float cost = field[static_cast<size_t>(from)];
+		for (const auto& [b, step] : cells[static_cast<size_t>(from)].out) {
+			if (field[static_cast<size_t>(b)] < cost) {
+				cost = field[static_cast<size_t>(b)];
+				to = b;
+			}
+		}
+		return to;
+	}
 };
 
 BotManager::TitanGrid& BotManager::titanGrid(const GameWorld::TitanInfo& titan, int team)
@@ -767,6 +780,56 @@ bool BotManager::titanGunWalk(Bot& bot, const GameWorld::PlayerInfo& self, Soldi
 	return titanWalk(bot, self, input, seconds, grid, *titan, field);
 }
 
+const BotManager::TitanArm& BotManager::titanArm(const std::string& weapon) const
+{
+	const auto [it, made] = m_titanArms.try_emplace(weapon);
+	TitanArm& arm = it->second;
+	const world::ObjectTemplate* t = made ? m_world.templates().find(weapon) : nullptr;
+	if (t) {
+		const FireArmSettings gun = FireArmSettings::fromTemplate(*t);
+		arm.thrown = gun.thrown;
+		arm.reloads = gun.reloadTime > 0;
+		if (const world::ObjectTemplate* round = m_world.templates().find(gun.projectileTemplate)) {
+			const ProjectileSettings p = ProjectileSettings::fromTemplate(*round);
+			const float rounds = static_cast<float>(std::max(gun.batchSize, 1));
+			arm.damage = p.damage * rounds;
+			arm.material = p.material;
+			arm.blast = p.explosionDamage * rounds;
+			arm.blastMaterial = p.explosionMaterial;
+		}
+	}
+	return arm;
+}
+
+bool BotManager::titanShotsLeft(const GameWorld::WeaponAmmo& ammo) const
+{
+	return ammo.magSize < 0 || ammo.inMag > 0 || ((ammo.magsLeft > 0 || ammo.magazines < 0) && titanArm(ammo.weapon).reloads);
+}
+
+// What a shot of a carried gun takes from a Titan's part (0: nothing, or a thrown gadget).
+float BotManager::titanPartDamage(const std::string& weapon, const GameWorld::TitanPartInfo& part) const
+{
+	const TitanArm& arm = titanArm(weapon);
+	if (arm.thrown) {
+		return 0;
+	}
+	int armour = -1;
+	if (const world::ObjectTemplate* t = m_world.templates().find(part.name)) {
+		if (const auto it = t->settings().find("armor.defaultMaterial"); it != t->settings().end()) {
+			armour = std::atoi(it->second.c_str());
+		}
+	}
+	const auto hurt = [&](float damage, int material) {
+		if (damage <= 0 || material < 0) {
+			return 0.0f;
+		}
+		return armour < 0 || !m_world.materials()
+			? damage
+			: damage * m_world.materials()->damageMod(static_cast<uint32_t>(material), static_cast<uint32_t>(armour));
+	};
+	return std::max(hurt(arm.damage, arm.material), hurt(arm.blast, arm.blastMaterial));
+}
+
 bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds)
 {
 	TP("titanPlay");
@@ -867,19 +930,51 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 	// An enemy in sight: the ordinary fight, standing (no mesh to walk here).
 	// Aboard the enemy's Titan, 6 s of that and then 4 s of the way on: a
 	// defender out of reach would otherwise hold a boarder there for good.
-	if (fireUrgency(bot, self, m_players) > 0 && bot.target >= 0 && (own || m_time >= bot.titanFireRestUntil)) {
+	// Aboard its own the same once 6 s went by without a shot or a reload (a
+	// mate in the way, out of its reach): one that fights holds its place.
+	const bool resting = m_time < bot.titanFireRestUntil;
+	if (fireUrgency(bot, self, m_players) > 0 && bot.target >= 0 && !resting) {
 		const auto known = std::find_if(bot.known.begin(), bot.known.end(), [&](const Known& k) { return k.player == bot.target; });
 		if (known != bot.known.end() && known->lostAt < 0) {
 			if (bot.titanFireFrom < 0) {
 				bot.titanFireFrom = m_time;
-			} else if (!own && m_time - bot.titanFireFrom > 6) {
+			} else if (m_time - bot.titanFireFrom > 6) {
 				bot.titanFireFrom = -1;
 				bot.titanFireRestUntil = m_time + 4;
 			}
 			bot.behaviour = "Fire";
+			// The weapon choice counts magazines that can never be loaded: a
+			// weapon without a shot left gives way to a carried gun with some,
+			// one in its range first.
+			const std::vector<GameWorld::WeaponAmmo> ammo = m_world.weaponAmmo(self.id);
+			const auto shots = [&](const std::string& name) {
+				return std::any_of(ammo.begin(), ammo.end(), [&](const auto& w) { return w.weapon == name && titanShotsLeft(w); });
+			};
+			if (const std::string chosen = weaponName(self, bot.weaponSlot); !chosen.empty() && !shots(chosen)) {
+				const float distance = std::sqrt(physics::lengthSquared(known->position - self.position));
+				float best = 0;
+				for (const auto& [slot, name] : self.carried) {
+					const WeaponAi ai = weaponAi(name);
+					if ((ai.type != WeaponAi::FireArm && ai.type != WeaponAi::Sniper) || titanArm(name).thrown || !shots(name)) {
+						continue;
+					}
+					const bool inRange = distance >= 0.9f * ai.minRange && distance <= 1.1f * ai.maxRange;
+					if (const float score = ai.strength[0] * (inRange ? 100.0f : 1.0f); score > best) {
+						best = score;
+						bot.weaponSlot = slot;
+						bot.explosive = false;
+					}
+				}
+			}
 			fire(bot, self, input, seconds);
 			input.throttle = input.strafe = 0;
 			handleWeapon(bot, self, input);
+			if (self.inHandSlot == bot.weaponSlot && bot.weaponSlot != 3 && input.selectItem == 3) {
+				input.selectItem = 0; // not back to the primary while it fights with another
+			}
+			if (own && (input.fire || self.reloading)) {
+				bot.titanFireFrom = m_time;
+			}
 			return true;
 		}
 	}
@@ -893,7 +988,8 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 	// Two defenders in three go after the nearest boarder: to a spot that
 	// sees him from kFireNear..kFireFar (the fight above takes over once he
 	// is in sight). His field is made anew a second on, once he has moved 3 m.
-	if (own && self.id % 3 != 0) {
+	// (Not in the break from a fight it had no shot in: that spot is where it stands.)
+	if (own && !resting && self.id % 3 != 0) {
 		const GameWorld::PlayerInfo* prey = boarders.front();
 		for (const GameWorld::PlayerInfo* p : boarders) {
 			prey = physics::lengthSquared(p->position - self.position) < physics::lengthSquared(prey->position - self.position) ? p : prey;
@@ -946,27 +1042,29 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 		return !own && titanLeave(bot, self, input, seconds, *titan);
 	}
 	bot.behaviour = own ? "TitanDefend" : "TitanAttack";
-	// A boarder's gun: the one in hand while it has rounds (magazine or reserve), else the carried gun with
-	// rounds left that hurts armour most (the ordinary weapon handling would take the dry primary back); none
+	// A boarder's gun: the one in hand while it has shots left that hurt the part, else the primary, else the
+	// carried gun whose shot hurts it most, by the rounds and the materials (the AI's strengths rate a sniper rifle
+	// 0 against armour, as they do a gadget; the ordinary weapon handling would take the dry primary back). None
 	// left, off the Titan (a new life brings rounds) rather than standing there for good.
 	bool loaded = false, primaryDry = false;
 	int spare = 0;
 	if (!own) {
-		float spareStrength = -1;
+		float spareDamage = 0;
 		for (const GameWorld::WeaponAmmo& w : m_world.weaponAmmo(self.id)) {
-			const WeaponAi ai = weaponAi(w.weapon);
-			const bool gun = ai.type == WeaponAi::FireArm || ai.type == WeaponAi::Sniper || ai.type == WeaponAi::FireAndForget;
+			const int type = weaponAi(w.weapon).type;
+			const bool gun = type == WeaponAi::FireArm || type == WeaponAi::Sniper || type == WeaponAi::FireAndForget;
+			const float damage = gun && titanShotsLeft(w) ? titanPartDamage(w.weapon, *goal) : 0.0f;
 			for (const auto& [slot, name] : self.carried) {
 				if (name != w.weapon) {
 					continue;
 				}
-				primaryDry = primaryDry || (slot == 3 && w.rounds <= 0);
-				if (gun && w.rounds > 0 && ai.strength[2] > spareStrength) {
+				primaryDry = primaryDry || (slot == 3 && damage <= 0);
+				if (const float score = slot == 3 && damage > 0 ? kInfinity : damage; score > spareDamage) {
 					spare = slot;
-					spareStrength = ai.strength[2];
+					spareDamage = score;
 				}
 			}
-			loaded = loaded || (gun && w.inHand && w.rounds > 0);
+			loaded = loaded || (w.inHand && damage > 0);
 		}
 		if (!loaded && !spare) {
 			return titanLeave(bot, self, input, seconds, *titan);
@@ -1146,6 +1244,102 @@ bool BotManager::titanLeave(Bot& bot, const GameWorld::PlayerInfo& self, Soldier
 	return true;
 }
 
+// The way round the vehicles parked aboard, which the grid knows nothing of, for a bot held by one: from its cell to
+// the first past them from which the field leads on clear of them (the last point first); empty where none is by it
+// or in the way. Cells in their boxes cost more rather than being shut: the bot stands in one, and a box is wider
+// than its aircraft.
+std::vector<physics::Vec3> BotManager::titanDetour(const GameWorld::PlayerInfo& self, const TitanGrid& g, const GameWorld::TitanInfo& titan,
+	const std::vector<float>& field, int cell) const
+{
+	TP("titanDetour");
+	const auto inBox = [&](const GameWorld::VehicleInfo& v, const physics::Vec3& feet, float margin) {
+		const physics::Vec3 at = m_world.titanToLocal(v.object, feet + physics::Vec3 {0, 1, 0});
+		return at.x > v.boxMin.x - margin && at.x < v.boxMax.x + margin && at.z > v.boxMin.z - margin && at.z < v.boxMax.z + margin
+			&& at.y > v.boxMin.y - 1 && at.y < v.boxMax.y + 1;
+	};
+	const auto parked = [&](const GameWorld::VehicleInfo& v) { return aboard(titan, v.position) && !m_world.isTitan(v.object); };
+	if (std::none_of(m_vehicles.begin(), m_vehicles.end(), [&](const auto& v) { return parked(v) && inBox(v, self.position, 1.5f); })) {
+		return {};
+	}
+	std::vector<char> blocked(g.cells.size(), 0);
+	bool beside = false;
+	for (const GameWorld::VehicleInfo& v : m_vehicles) {
+		if (!parked(v)) {
+			continue;
+		}
+		std::vector<size_t> under;
+		bool goalOutside = false; // (else the vehicle is where it is going)
+		for (size_t c = 0; c < g.cells.size(); ++c) {
+			if (inBox(v, m_world.titanToWorld(titan.object, g.cells[c].at), 0.5f)) {
+				under.push_back(c);
+			} else {
+				goalOutside = goalOutside || field[c] <= 0;
+			}
+		}
+		if (goalOutside) {
+			beside = beside || inBox(v, self.position, 1.5f);
+			for (size_t c : under) {
+				blocked[c] = 1;
+			}
+		}
+	}
+	// Whether the field leads from a cell to its end clear of them.
+	const auto clear = [&](int from) {
+		for (int c = g.down(field, from); c >= 0; c = g.down(field, c)) {
+			if (blocked[static_cast<size_t>(c)]) {
+				return false;
+			}
+		}
+		return true;
+	};
+	if (!beside || clear(cell)) {
+		return {};
+	}
+	std::vector<float> cost(g.cells.size(), kInfinity);
+	std::vector<int> from(g.cells.size(), -1);
+	using Entry = std::pair<float, int>;
+	std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+	cost[static_cast<size_t>(cell)] = 0;
+	open.push({0, cell});
+	int end = -1;
+	while (!open.empty() && end < 0) {
+		const auto [spent, c] = open.top();
+		open.pop();
+		if (spent > cost[static_cast<size_t>(c)]) {
+			continue;
+		}
+		if (field[static_cast<size_t>(c)] <= 0) {
+			end = c;
+			break;
+		}
+		for (const auto& [to, step] : g.cells[static_cast<size_t>(c)].out) {
+			const float next = spent + step + (blocked[static_cast<size_t>(to)] ? 50.0f : 0.0f);
+			// (Nor onto a ledge with no way on.)
+			if (field[static_cast<size_t>(to)] < kInfinity && next < cost[static_cast<size_t>(to)]) {
+				cost[static_cast<size_t>(to)] = next;
+				from[static_cast<size_t>(to)] = c;
+				open.push({next, to});
+			}
+		}
+	}
+	std::vector<int> way;
+	for (int c = end; c >= 0 && c != cell; c = from[static_cast<size_t>(c)]) {
+		way.push_back(c);
+	}
+	// As far as it is needed.
+	for (size_t i = way.size(); i-- > 0;) {
+		if (!blocked[static_cast<size_t>(way[i])] && clear(way[i])) {
+			way.erase(way.begin(), way.begin() + static_cast<std::ptrdiff_t>(i));
+			break;
+		}
+	}
+	std::vector<physics::Vec3> points;
+	for (int c : way) {
+		points.push_back(g.cells[static_cast<size_t>(c)].at);
+	}
+	return points;
+}
+
 // A step down a field of the grid; false where it has no way on (or the bot is off the grid).
 bool BotManager::titanWalk(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds, TitanGrid& g,
 	const GameWorld::TitanInfo& titanInfo, const std::vector<float>& fieldRef)
@@ -1158,29 +1352,43 @@ bool BotManager::titanWalk(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 		return false;
 	}
 	if ((*field)[static_cast<size_t>(cell)] <= 0) {
+		bot.titanDetour.clear();
 		handleWeapon(bot, self, input);
 		return true; // there
 	}
 	// Down the field: the cheapest neighbour, and the one after it once close.
-	const auto next = [&](int from) {
-		int to = -1;
-		float cost = (*field)[static_cast<size_t>(from)];
-		for (const auto& [b, step] : g.cells[static_cast<size_t>(from)].out) {
-			if ((*field)[static_cast<size_t>(b)] + step < cost + step && (*field)[static_cast<size_t>(b)] < cost) {
-				cost = (*field)[static_cast<size_t>(b)];
-				to = b;
-			}
-		}
-		return to;
-	};
-	int to = next(cell);
+	int to = g.down(*field, cell);
 	if (to < 0) {
+		bot.titanDetour.clear();
 		return false;
 	}
-	if (const int after = next(to); after >= 0 && physics::lengthSquared(g.cells[static_cast<size_t>(to)].at - local) < 0.5f * 0.5f) {
+	if (const int after = g.down(*field, to); after >= 0 && physics::lengthSquared(g.cells[static_cast<size_t>(to)].at - local) < 0.5f * 0.5f) {
 		to = after;
 	}
-	const physics::Vec3 d = m_world.titanToWorld(titan->object, g.cells[static_cast<size_t>(to)].at) - self.position;
+	physics::Vec3 point = g.cells[static_cast<size_t>(to)].at;
+	// The grid is the Titan's mesh alone: a bot held 2 s by a vehicle parked on the way goes round it.
+	if (physics::lengthSquared(local - bot.titanAt) <= 1.0f && m_time - bot.titanAtTime > 2 && m_time >= bot.titanDetourAt) {
+		bot.titanDetourAt = m_time + 4;
+		bot.titanDetour = titanDetour(self, g, *titan, *field, cell);
+		if (!bot.titanDetour.empty()) {
+			bot.titanAt = local;
+			bot.titanAtTime = m_time;
+		}
+	}
+	std::vector<physics::Vec3>& detour = bot.titanDetour;
+	while (!detour.empty()
+		&& (physics::lengthSquared(detour.back() - local) < 0.5f * 0.5f
+			|| (detour.size() > 1
+				&& physics::lengthSquared(detour[detour.size() - 2] - local) < physics::lengthSquared(detour.back() - local)))) {
+		detour.pop_back();
+	}
+	if (!detour.empty() && physics::lengthSquared(detour.back() - local) > 3.0f * 3.0f) {
+		detour.clear(); // moved off it (a new life, a fall)
+	}
+	if (!detour.empty()) {
+		point = detour.back();
+	}
+	const physics::Vec3 d = m_world.titanToWorld(titan->object, point) - self.position;
 	const float off = std::remainder(std::atan2(d.x, d.z) * 57.29578f - self.yaw, 360.0f);
 	input.turn = std::clamp(off, -360 * seconds, 360 * seconds);
 	input.throttle = std::fabs(off) < 60 ? 1.0f : 0.0f;
