@@ -442,6 +442,7 @@ Every join prints one `join:` line per stage, with the milliseconds since the co
 | `BF2142_FRAME_STATS=<seconds>` | Every `<seconds>` (5 if not a number; off when 0 or empty), print the main thread's time per frame stage (mean, 95th percentile and max, ms), the 99th of the whole frame and of its ticks, and the frames over 50 ms. Also prints the GPU driver at startup, and a `particle-stats` line: the particles' overdraw in screens' worth of pixels (all, and those taking `enhanced.particleShadows`) and how many take the shadow. |
 | `BF2142_NO_VSYNC=1` | Present without vsync (immediate, else mailbox, else vsync after all; the `gpu:` line at startup says which), to measure a frame's cost below the refresh interval. Off when unset, empty or 0. |
 | `BF2142_BOT_SEED=<n>` | The bots' random seed, to compare rounds. Without it the seed comes from the clock, as in the original, except under `--simulate`, whose rounds repeat. |
+| `BF2142_WORLD_SEED=<n>` | In a local headless `--simulate` round (not with `--host`, `--connect`, a window or a screenshot, which ignore it): the world's own random seed (weapon deviation, effects), decimal, 1 to 2147483646; anything else ends the program. Without it every run starts from the original's 1973272912. |
 | `BF2142_BOT_STATS=1` | Per-bot statistics at the end of a run. |
 | `BF2142_SOUND_LOG=1` | Print every sound played. |
 | `BF2142_POST_EFFECT=emp:N\|soldieremp:N\|tinnitus\|tv\|camera\|flash\|camo` | Force one screen effect, for screenshots. |

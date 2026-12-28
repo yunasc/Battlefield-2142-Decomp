@@ -78,6 +78,7 @@
 #include "Prediction.h"
 #include "RemoteGuns.h"
 #include "RoundVisuals.h"
+#include "SimulationReport.h"
 #include "Movie/MovieDecoder.h"
 #include "Movie/MovieQueue.h"
 #include "Movie/MenuVideo.h"
@@ -172,6 +173,8 @@ namespace {
 
 using namespace dice::hfe;
 
+const std::chrono::steady_clock::time_point g_programStart = std::chrono::steady_clock::now(); // SimulationReport.h's load time
+
 struct Options {
 	std::string gameDir;
 	std::vector<std::string> apiTables;
@@ -196,6 +199,7 @@ struct Options {
 	int bots = 0;                // --bots N: AI players, alternately PAC and EU
 	bool botsGiven = false;      // --bots given (a direct start from the menu takes it over the profile's)
 	int simulate = 0;            // --simulate N: run N seconds headless, then show the scores
+	uint32_t worldSeed = 0x759dc150; // GameWorld's own; BF2142_WORLD_SEED gives a local headless --simulate another
 	bool enhanced = false;       // --enhanced: start with enhanced.enabled 1 (Scene/EnhancedSettings.h)
 	std::string language = "English"; // --language: the registry's Language (0x00405360), strings.csv's column
 	bool servers = false;        // --servers: list the servers OpenSpy's master server knows
@@ -581,6 +585,16 @@ bool parseOptions(int argc, char** argv, Options& options)
 		// else asked for the viewer (--play, --connect, --drive): only --view
 		// opens a window with it.
 		options.view = false;
+	}
+	if (const char* seed = std::getenv("BF2142_WORLD_SEED"); seed && options.simulate > 0 && !options.view
+		&& options.screenshot.empty() && options.keys.empty() && !options.host && options.connect.empty()) {
+		// Only a headless round of our own (SimulationReport.h): not a server's, a joined game's or a window's.
+		const std::optional<uint32_t> word = simreport::parseWorldSeed(seed);
+		if (!word) {
+			std::fprintf(stderr, "BF2142_WORLD_SEED: a number from 1 to 2147483646, not \"%s\"\n", seed);
+			return false;
+		}
+		options.worldSeed = *word;
 	}
 	// Every window has sound, not only --view's: --menu, --play, --connect and
 	// --demo open one too (run-windows.cmd passes no --view).
@@ -4089,7 +4103,8 @@ int runGame(Options& options, Session& session)
 	// The AI's random numbers, made at its start before the scripts
 	// (0x10001740 -> 0x100309a0): seeded from the clock, but for
 	// --simulate's measured rounds (Bots.h, botRandomSeed).
-	botSettings.random = ai::Random::seeded(game::botRandomSeed(options.simulate <= 0));
+	const uint32_t aiSeed = game::botRandomSeed(options.simulate <= 0);
+	botSettings.random = ai::Random::seeded(aiSeed);
 	botSettings.enhanced = &enhancedSettings.enabled;
 	botSettings.botRecovery = &enhancedSettings.botRecovery;
 	botSettings.botMovement = &enhancedSettings.botMovement;
@@ -5440,8 +5455,9 @@ int runGame(Options& options, Session& session)
 		|| (options.dedicated && session.admin)) {
 		// Start the round: spawners take their control points' teams and
 		// put their vehicles out on the first tick.
-		game::GameWorld round(templates, objects);
-		round.setSpawnSeed(game::botRandomSeed(options.simulate <= 0));
+		game::GameWorld round(templates, objects, options.worldSeed);
+		const uint32_t spawnSeed = game::botRandomSeed(options.simulate <= 0);
+		round.setSpawnSeed(spawnSeed);
 		round.setGuidedCameraEase(&enhancedSettings.enabled, &enhancedSettings.guidedCameraEase);
 		round.setSoftLanding(&enhancedSettings.enabled, &enhancedSettings.softLanding);
 		round.setTitanKitFloors(&enhancedSettings.enabled, &enhancedSettings.titanKitFloors);
@@ -11040,6 +11056,32 @@ int runGame(Options& options, Session& session)
 		// A dedicated server (--host --dedicated) runs on until stopped, or
 		// for --simulate seconds over all its maps.
 		const bool serverRun = options.dedicated && hosted;
+		// A headless round of our own says what it ran with and how it ended (SimulationReport.h).
+		const bool simulationReport = options.simulate > 0 && !hosted && !session.client && !options.view
+			&& options.screenshot.empty() && options.keys.empty();
+		simreport::End simulated;
+		const auto simulationStart = std::chrono::steady_clock::now();
+		if (simulationReport) {
+			const auto players = round.playerList();
+			simreport::Start start;
+			start.worldSeed = options.worldSeed;
+			start.aiSeed = aiSeed;
+			start.spawnSeed = spawnSeed;
+			start.mod = options.modPath;
+			start.level = options.level;
+			start.mode = options.gameMode;
+			start.size = options.mapSize;
+			start.bots = static_cast<int>(std::count_if(players.begin(), players.end(), [](const auto& p) { return p.ai; }));
+			start.skill = botSettings.skill;
+			for (const auto& player : players) {
+				if (player.id == round.localPlayer()) {
+					start.play = player.team;
+				}
+			}
+			start.enhanced = enhancedSettings.enabled;
+			start.loadMs = std::chrono::duration<double, std::milli>(simulationStart - g_programStart).count();
+			simreport::print(simreport::startLine(start));
+		}
 		if (options.simulate > 0 || serverRun) {
 			auto due = std::chrono::steady_clock::now();
 			for (long i = 0; serverRun ? session.serverTicksLeft != 0 && !g_stopServer : i < options.simulate * 30L; ++i) {
@@ -11051,8 +11093,10 @@ int runGame(Options& options, Session& session)
 					due += std::chrono::microseconds(33333);
 					std::this_thread::sleep_until(due);
 				}
+				++simulated.ticks;
 				step();
 				if (gameLogic.ended() || (session.client && session.client->world().roundEnded())) {
+					simulated.roundEnded = true;
 					sinceEnd += 1.0f / 30.0f;
 					showEndOfRound();
 					if (endOfRound.loaded()) {
@@ -11075,6 +11119,7 @@ int runGame(Options& options, Session& session)
 					break;
 				}
 			}
+			simulated.simMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - simulationStart).count();
 #if BF2142_HAS_PYTHON
 			if (serverRun && g_stopServer) {
 				std::printf("the server stops\n");
@@ -11254,6 +11299,14 @@ int runGame(Options& options, Session& session)
 				}
 			}
 			if (session.nextMap || (!options.view && options.screenshot.empty() && options.keys.empty())) {
+				if (simulationReport) {
+					simulated.requestedTicks = options.simulate * 30L;
+					simulated.nextMap = session.nextMap;
+					simulated.tickets[0] = gameLogic.team(1).tickets;
+					simulated.tickets[1] = gameLogic.team(2).tickets;
+					simulated.fingerprint = round.stateFingerprint();
+					simreport::print(simreport::endLine(simulated));
+				}
 				return 0;
 			}
 		}
