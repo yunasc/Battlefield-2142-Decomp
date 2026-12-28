@@ -436,8 +436,7 @@ FireArmSettings FireArmSettings::fromTemplate(const world::ObjectTemplate& t)
 {
 	FireArmSettings s;
 	s.roundsPerMinute = static_cast<int>(number(t, "fire.roundsPerMinute", static_cast<float>(s.roundsPerMinute)));
-	s.magSize = static_cast<int>(number(t, "ammo.magSize", static_cast<float>(s.magSize)));
-	s.nrOfMags = static_cast<int>(number(t, "ammo.nrOfMags", static_cast<float>(s.nrOfMags)));
+	s.readMagazines(t);
 	s.reloadTime = number(t, "ammo.reloadTime", s.reloadTime);
 	s.minimumReloadTicks = static_cast<int>(number(t, "ammo.minimumTimeUntilReload", 0) * 30);
 	s.reloadAmount = std::max(0, static_cast<int>(number(t, "ammo.reloadAmount", 0)));
@@ -538,6 +537,12 @@ FireArmSettings FireArmSettings::fromTemplate(const world::ObjectTemplate& t)
 		});
 	});
 	return s;
+}
+
+void FireArmSettings::readMagazines(const world::ObjectTemplate& t)
+{
+	magSize = static_cast<int>(number(t, "ammo.magSize", static_cast<float>(magSize)));
+	nrOfMags = static_cast<int>(number(t, "ammo.nrOfMags", static_cast<float>(nrOfMags)));
 }
 
 FireArm::FireArm(FireArmSettings settings)

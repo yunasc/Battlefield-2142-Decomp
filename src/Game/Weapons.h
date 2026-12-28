@@ -589,6 +589,7 @@ struct FireArmSettings {
 	bool activeDefense = false;
 
 	static FireArmSettings fromTemplate(const world::ObjectTemplate& firearm);
+	void readMagazines(const world::ObjectTemplate& firearm); // magSize and nrOfMags alone
 	int ticksBetweenShots() const { return roundsPerMinute > 0 ? 1800 / roundsPerMinute : 1; }
 };
 

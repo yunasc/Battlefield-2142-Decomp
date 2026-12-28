@@ -4822,6 +4822,7 @@ private:
 	bool targetEnabled(const world::Object& root, int type = -1);
 	mutable std::map<std::pair<const world::ObjectTemplate*, int>, TargetAttachment> m_targetObjects;
 	FireArmSettings withExtraAmmo(const Player& player, const world::ObjectTemplate& item) const;
+	static void addExtraAmmo(const Player& player, const world::ObjectTemplate& item, FireArmSettings& settings);
 	// Takes the carried weapon of a slot in hand.
 	void equip(Player& player, int slot);
 	const ProjectileSettings* projectileFor(const std::string& projectileTemplate);

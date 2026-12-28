@@ -1242,6 +1242,21 @@ void GameWorld::setHitPoints(uint32_t object, float value)
 FireArmSettings GameWorld::withExtraAmmo(const Player& player, const world::ObjectTemplate& item) const
 {
 	FireArmSettings settings = FireArmSettings::fromTemplate(item);
+	addExtraAmmo(player, item, settings);
+	// The unlocks' overheat modifier for this weapon (0x005c3cb0: each round
+	// adds the modifier x heatAddWhenFire, the last pair naming the
+	// template winning; else the firearm's own +0x1f0, 1).
+	for (const auto& [name, mod] : player.overheatMods) {
+		if (sameName(name, item.name())) {
+			settings.heatAddWhenFire *= mod;
+			break;
+		}
+	}
+	return settings;
+}
+
+void GameWorld::addExtraAmmo(const Player& player, const world::ObjectTemplate& item, FireArmSettings& settings)
+{
 	int mags = 0, rounds = 0;
 	for (const auto& [name, extra] : player.extraAmmo) {
 		if (sameName(name, item.name())) {
@@ -1255,16 +1270,6 @@ FireArmSettings GameWorld::withExtraAmmo(const Player& player, const world::Obje
 	if (settings.magSize != -1) {
 		settings.magSize += rounds;
 	}
-	// The unlocks' overheat modifier for this weapon (0x005c3cb0: each round
-	// adds the modifier x heatAddWhenFire, the last pair naming the
-	// template winning; else the firearm's own +0x1f0, 1).
-	for (const auto& [name, mod] : player.overheatMods) {
-		if (sameName(name, item.name())) {
-			settings.heatAddWhenFire *= mod;
-			break;
-		}
-	}
-	return settings;
 }
 
 void GameWorld::damage(uint32_t object, float amount, uint32_t projectileMaterial, uint32_t surfaceMaterial,
@@ -2508,7 +2513,9 @@ std::vector<GameWorld::WeaponAmmo> GameWorld::weaponAmmo(int id) const
 			// extra ammunition, as the ammo comp is made).
 			const world::ObjectTemplate* t = m_templates.find(c.name);
 			if (t) {
-				const FireArmSettings settings = withExtraAmmo(*player, *t);
+				FireArmSettings settings; // the two counts alone: the bots ask this every tick
+				settings.readMagazines(*t);
+				addExtraAmmo(*player, *t, settings);
 				list.push_back({c.name, settings.magSize * (settings.nrOfMags + 1), settings.magSize, settings.nrOfMags,
 					settings.magSize, settings.nrOfMags, static_cast<int>(i) == player->inHand});
 			}

@@ -5798,6 +5798,66 @@ TEST(GameWorld_UnlockAbilityLists)
 	CHECK(lostPlain > 1 && std::fabs(lostArmoured - 0.75f * lostPlain) < 0.01f);
 }
 
+// The ammunition of a weapon not taken in hand yet is as its template and
+// the unlocks have it now; once made, the weapon keeps its own.
+TEST(GameWorld_AmmoOfAWeaponNotInHandYet)
+{
+	Range range;
+	range.templates.registerType(6, "Kit");
+	range.templates.registerType(7, "ItemContainer");
+	range.templates.find("eu_ar_rifle")->settings()["itemIndex"] = "3";
+	world::ObjectTemplate* pistol = range.templates.create("GenericFireArm", "test_pistol");
+	pistol->settings()["itemIndex"] = "2";
+	pistol->settings()["projectileTemplate"] = "bullet";
+	world::ObjectTemplate* more = range.templates.create("ItemContainer", "UnlockTest");
+	more->settings()["ability.addExtraAmmoItem.list"] = "TEST_pistol 3 1 0;";
+	world::ObjectTemplate* kit = range.templates.create("Kit", "EU_Assault");
+	kit->children().push_back({"eu_ar_rifle", {}, {}});
+	kit->children().push_back({"test_pistol", {}, {}});
+	kit->children().push_back({"UnlockTest", {}, {}});
+	const auto join = [&](bool unlock) {
+		const int id = range.world->addPlayer("P", 2, true);
+		range.world->setKit(id, "EU_Assault", "us_light_soldier");
+		if (unlock) {
+			range.world->setUnlocks(id, {"UnlockTest"});
+		}
+		CHECK(range.world->spawnSoldier(id));
+		return id;
+	};
+	const int plain = join(false), extra = join(true);
+	const auto has = [&](int id, int magSize, int mags, int rounds, bool inHand) {
+		for (const auto& w : range.world->weaponAmmo(id)) {
+			if (w.weapon == "test_pistol") {
+				return w.magSize == magSize && w.magazines == mags && w.rounds == rounds && w.inMag == magSize && w.magsLeft == mags
+					&& w.inHand == inHand;
+			}
+		}
+		return false;
+	};
+	const game::FireArmSettings usual; // without a count of its own in the template
+	CHECK(has(plain, usual.magSize, usual.nrOfMags, usual.magSize * (usual.nrOfMags + 1), false));
+	pistol->settings()["ammo.magSize"] = "12";
+	pistol->settings()["ammo.nrOfMags"] = "4";
+	CHECK(has(plain, 12, 4, 60, false) && has(extra, 15, 5, 90, false));
+	pistol->settings()["ammo.nrOfMags"] = "-1"; // without end: no unlock adds to it
+	CHECK(has(plain, 12, -1, 0, false) && has(extra, 15, -1, 0, false));
+	pistol->settings()["ammo.magSize"] = "-1"; // no magazines
+	pistol->settings()["ammo.nrOfMags"] = "4";
+	CHECK(has(plain, -1, 4, -5, false) && has(extra, -1, 5, -6, false));
+	pistol->settings()["ammo.magSize"] = "12";
+	pistol->settings()["ammo.nrOfMags"] = "2";
+	game::SoldierInput input;
+	input.selectItem = 2;
+	range.world->setInput(extra, input);
+	for (int i = 0; i < 10; ++i) {
+		range.world->tick(1 / 30.0f);
+	}
+	CHECK(has(extra, 15, 3, 60, true));
+	pistol->settings()["ammo.magSize"] = "7";
+	CHECK(has(extra, 15, 3, 60, true) && has(plain, 7, 2, 21, false));
+	CHECK(range.world->weaponAmmo(-1).empty());
+}
+
 // replaceItem: an equipped unlock's rifle takes the place of the kit's
 // own (the console method keeps the list), and is the one in hand.
 TEST(GameWorld_UnlockReplacesItem)
