@@ -50,6 +50,21 @@ float horizontal(const physics::Vec3& d)
 	return std::sqrt(d.x * d.x + d.z * d.z);
 }
 
+// Whether an aircraft stands on this Titan: its deck close under the aircraft's box, and no more than slow against
+// it (one its spawner holds has no velocity of its own, however the Titan moves). The boxes of two Titans overlap
+// (titanUnder), so aboard() alone also takes what is parked on the enemy's; the speed alone, what hovers.
+bool standsOn(const GameWorld& world, const GameWorld::TitanInfo& titan, const GameWorld::VehicleInfo& v)
+{
+	constexpr float kUnder = 2; // m under its box: in reach of a soldier on the deck
+	if (!aboard(titan, v.position)
+		|| std::min(physics::lengthSquared(v.velocity), physics::lengthSquared(v.velocity - titan.velocity)) >= 2 * 2) {
+		return false;
+	}
+	const physics::Vec3 local = world.titanToLocal(titan.object, v.position);
+	float fraction = 1;
+	return world.titanLocalRay(titan.object, titan.team, local, local + physics::Vec3 {0, v.boxMin.y - kUnder, 0}, fraction);
+}
+
 // A seat with a pod launcher among its weapons (the APCs' pod seats, every seat of an air transport).
 bool podSeat(const GameWorld::SeatLayout& seat)
 {
@@ -1671,9 +1686,9 @@ const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerI
 	int bestRank = 4;
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
 		const world::Object* o = m_world.objects().find(v.object);
-		if (!v.working || v.freeSeats <= 0 || !aboard(home, v.position) || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != self.team)
+		if (!v.working || v.freeSeats <= 0 || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != self.team)
 			|| !(m_settings.typeFlags(aiTemplateOf(o->objectTemplate()->name())) & kITAir)
-			|| (me.titanCrewSkipFor == v.object && m_time < me.titanCrewSkipUntil)) {
+			|| (me.titanCrewSkipFor == v.object && m_time < me.titanCrewSkipUntil) || !standsOn(m_world, home, v)) {
 			continue;
 		}
 		const std::vector<GameWorld::SeatLayout> seats = m_world.vehicleSeats(v.object);
@@ -1683,7 +1698,6 @@ const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerI
 		const bool transport = podSeat(seats[0]);
 		const std::vector<int> occupants = m_world.vehicleOccupants(v.object);
 		const int pilot = occupants.empty() ? -1 : occupants[0];
-		const bool parked = std::sqrt(physics::lengthSquared(v.velocity - home.velocity)) < 2;
 		int claims = 0;
 		for (const auto& [id, other] : m_bots) {
 			const GameWorld::PlayerInfo* mate = id == self.id || other.titanCrew != v.object ? nullptr : playerOf(id);
@@ -1695,8 +1709,6 @@ const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerI
 			// the gunner or the riders.
 			rank = (transport ? 1 : 0) + (claims > 0 ? 2 : 0);
 			wanted = v.freeSeats;
-		} else if (!parked) {
-			continue;
 		} else if (!transport) {
 			rank = 2;
 			wanted = 1;
@@ -2148,8 +2160,8 @@ const GameWorld::VehicleInfo* BotManager::titanTransport(int team, const GameWor
 {
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
 		const world::Object* o = m_world.objects().find(v.object);
-		if (!v.working || v.freeSeats <= 0 || !aboard(home, v.position) || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != team)
-			|| !(m_settings.typeFlags(aiTemplateOf(o->objectTemplate()->name())) & kITAir)) {
+		if (!v.working || v.freeSeats <= 0 || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != team)
+			|| !(m_settings.typeFlags(aiTemplateOf(o->objectTemplate()->name())) & kITAir) || !standsOn(m_world, home, v)) {
 			continue;
 		}
 		const std::vector<GameWorld::SeatLayout> seats = m_world.vehicleSeats(v.object);

@@ -415,6 +415,193 @@ TEST(Titan_BotsLeaveOtherTransportsToOrdinaryAi)
 	}
 }
 
+// enhanced.botTitan, the enemy's shield down, the Titans side by side (their decks 100 m apart, as in recorded
+// rounds) and the enemy's empty neutral transport before the own one in the vehicles' list: the boarders walk to the
+// one on their own deck, their Titan under way, and to none while that is the enemy's.
+TEST(Titan_BotsBoardOnlyTheirOwnDecksTransport)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Bridge_at_Remagen", 48, false, mod);
+		CHECK(level.loaded);
+		if (!level.loaded) continue;
+		// The Titans' spawners, put side by side before the round makes the Titans.
+		int placed = 0;
+		for (const auto& object : level.objects.objects()) {
+			const std::string name = object->objectTemplate() ? object->objectTemplate()->name() : "";
+			if (name != "CPNAME_RE_Ti_InsertionPoint_Titan" && name != "CPNAME_RE_Ti_MonorailStation_Titan") continue;
+			object->setPosition({name == "CPNAME_RE_Ti_InsertionPoint_Titan" ? 45.0f : 145.0f, 158, -100});
+			++placed;
+		}
+		CHECK(placed == 2);
+		level.world->startRound();
+		level.run(0.5f);
+		game::BotSettings settings;
+		loadAircraftAi(level, settings);
+		const bool enhanced = true;
+		settings.enhanced = &enhanced;
+		settings.botTitan = &enhanced;
+
+		// Each deck's transport and gunship, and the transport's place in the list the bots go through.
+		struct Deck {
+			uint32_t titan = 0, transport = 0, gunship = 0;
+			size_t place = 0;
+		};
+		std::map<int, Deck> decks;
+		const auto list = level.world->vehicleList();
+		for (const int team : {1, 2}) {
+			Deck& deck = decks[team];
+			deck.titan = level.world->titanOf(team);
+			for (size_t i = 0; deck.titan && i < list.size(); ++i) {
+				const world::Object* object = level.objects.find(list[i].object);
+				const physics::Vec3 local = level.world->titanToLocal(deck.titan, list[i].position);
+				if (!object || !object->objectTemplate() || std::abs(local.x) > 40 || std::abs(local.z) > 100 || std::abs(local.y) > 30) continue;
+				const std::string& name = object->objectTemplate()->name();
+				if (name == "as_at_spawn" || name == "eu_at_spawn") {
+					deck.transport = list[i].object;
+					deck.place = i;
+				} else if (name == "as_ag" || name == "us_ag") {
+					deck.gunship = list[i].object;
+				}
+			}
+			CHECK(deck.titan && deck.transport && deck.gunship);
+		}
+		if (!decks[1].transport || !decks[2].transport || !decks[1].gunship || !decks[2].gunship) continue;
+		// The bots' team is the one whose transport comes second.
+		const int team = decks[1].place > decks[2].place ? 1 : 2, enemy = 3 - team;
+		const Deck own = decks[team], other = decks[enemy];
+		level.objects.find(other.transport)->setTeam(0);
+		level.objects.find(own.transport)->setTeam(enemy);
+		level.objects.find(own.gunship)->setTeam(enemy);
+		level.world->setHitPoints(other.titan, level.titan(enemy)->maxHitPoints * 0.59f);
+
+		// People at half the own Titan's guns the bots would crew (none where auto controllers have them all), so with
+		// nothing to board the boarders stay on foot, past the guns' share, not seated at guns for good.
+		const auto seats = level.world->vehicleSeats(own.titan);
+		std::vector<int> guns;
+		for (size_t i = 0; i < seats.size(); ++i) {
+			const world::ObjectTemplate* hub = level.templates.find(seats[i].name);
+			const auto controller = hub ? hub->settings().find("autoControllerTemplateName") : decltype(hub->settings().end()) {};
+			if (!seats[i].podLauncher && (!hub || controller == hub->settings().end() || controller->second.empty())) {
+				guns.push_back(static_cast<int>(i));
+			}
+		}
+		for (size_t i = 0; i * 2 < guns.size(); ++i) {
+			const int id = level.world->addPlayer("Gunner" + std::to_string(i), team, false);
+			CHECK(level.world->spawnSoldier(id));
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->playerInfo(id, info));
+			CHECK(level.world->setSoldierPosition(info.soldier, level.world->titanToWorld(own.titan, {0, 11.5f, -40})));
+			physics::Vec3 entry;
+			float radius = 0;
+			int seat = guns[i];
+			CHECK(level.world->titanGunEntry(id, entry, radius, seat));
+			CHECK(level.world->setSoldierPosition(info.soldier, entry - physics::Vec3 {0, 1.2f, 0}));
+			game::SoldierInput use;
+			use.use = true;
+			level.world->setInput(id, use);
+			level.run(1 / 30.0f);
+			level.world->setInput(id, {});
+			CHECK(level.world->playerInfo(id, info) && info.vehicle == own.titan && info.seat == guns[i]);
+		}
+
+		// Own Titan under way.
+		bool ordered = false;
+		const physics::Vec3 from = level.world->titanToWorld(own.titan, {});
+		for (const float way : {150.0f, -150.0f}) {
+			ordered = ordered || level.world->moveTitan(team, from.x, from.z + way) == game::GameWorld::TitanMove::Accepted;
+		}
+		CHECK(ordered);
+		const auto speed = [&] {
+			const physics::Vec3 v = level.titan(team)->velocity;
+			return std::hypot(v.x, v.z);
+		};
+		level.runUntil(20, [&] { return speed() > 0.5f; }, 0.1f);
+		CHECK(speed() > 0.5f);
+
+		// What the other transport must be for the choice to be one: empty, neutral, slow, before the own one, inside
+		// the own Titan's zone, on the enemy's deck and not on the own.
+		const auto deckBelow = [&](uint32_t titan, int side, const physics::Vec3& at) {
+			const physics::Vec3 local = level.world->titanToLocal(titan, at);
+			float fraction = 1;
+			return level.world->titanLocalRay(titan, side, local, local - physics::Vec3 {0, 8, 0}, fraction);
+		};
+		const auto tempting = [&] {
+			const auto vehicles = level.world->vehicleList();
+			const auto find = [&](uint32_t id) {
+				return std::find_if(vehicles.begin(), vehicles.end(), [id](const auto& v) { return v.object == id; });
+			};
+			const auto v = find(other.transport), mine = find(own.transport);
+			if (v == vehicles.end() || mine == vehicles.end() || v > mine) return false;
+			const game::GameWorld::TitanInfo home = *level.titan(team);
+			const physics::Vec3 d = v->position - home.position;
+			return v->working && v->freeSeats > 0 && level.objects.find(v->object)->team() == 0 && std::hypot(d.x, d.z) < 155
+				&& std::abs(d.y) < 65 && physics::lengthSquared(v->velocity - home.velocity) < 2 * 2
+				&& deckBelow(other.titan, enemy, v->position) && !deckBelow(own.titan, team, v->position);
+		};
+		CHECK(tempting());
+		// None of the team's mobile spawn points near the enemy's Titan: they keep the boarders from walking.
+		for (const uint32_t vehicle : level.world->spawnVehicles(team)) {
+			for (const auto& v : level.world->vehicleList()) {
+				const physics::Vec3 d = v.position - level.titan(enemy)->position;
+				CHECK(v.object != vehicle || std::hypot(d.x, d.z) >= 200);
+			}
+		}
+
+		// Three in a squad: at least one of them boards, whether the plan gives its roles by squad or by bot (which
+		// keeps one for the silos).
+		game::BotManager bots(*level.world, settings);
+		std::vector<int> ids;
+		for (int i = 0; i < 3; ++i) {
+			const int id = level.world->addPlayer("Boarder" + std::to_string(i), team, true);
+			CHECK(level.world->joinAiSquad(id) != 0);
+			CHECK(level.world->spawnSoldier(id));
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->playerInfo(id, info));
+			CHECK(level.world->setSoldierPosition(info.soldier, level.world->titanToWorld(own.titan, {(i - 1) * 1.6f, 11.5f, -40})));
+			ids.push_back(id);
+		}
+		int embark = 0, crew = 0, inOther = 0, temptingTicks = 0, ticks = 0;
+		bool inOwn = false;
+		level.afterTick = [&] {
+			bots.update(1 / 30.0f);
+			++ticks;
+			temptingTicks += tempting();
+			for (const int id : ids) {
+				embark += bots.behaviour(id) == "TitanEmbark";
+				crew += bots.behaviour(id) == "TitanCrew";
+				game::GameWorld::PlayerInfo info;
+				if (!level.world->playerInfo(id, info)) continue;
+				inOther += info.vehicle == other.transport;
+				inOwn = inOwn || info.vehicle == own.transport;
+			}
+		};
+		// None of its own to board: none at all.
+		level.run(2);
+		std::fprintf(stderr, "  %s, team %d: none of its own: TitanEmbark %d, TitanCrew %d bot ticks\n", mod, team, embark, crew);
+		CHECK(embark == 0);
+		CHECK(crew == 0);
+		for (const int id : ids) { // free to board all the while
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->playerInfo(id, info) && info.alive && !info.vehicle);
+		}
+		// Its own there: a boarder sets out at once. The plan is made every 5 s, so there was one before too.
+		level.objects.find(own.transport)->setTeam(0);
+		level.run(1);
+		CHECK(embark > 0);
+		CHECK(temptingTicks == ticks); // the enemy's to be had all the while
+		const float ran = level.runUntil(40, [&] { return inOwn; }, 0.2f);
+		std::fprintf(stderr, "  %s, team %d: TitanEmbark %d bot ticks, in its own %d after %.1f s, in the enemy's %d\n", mod, team, embark, inOwn,
+			ran, inOther);
+		CHECK(inOwn);
+		CHECK(inOther == 0);
+		CHECK(speed() > 0.5f);
+		level.afterTick = nullptr;
+	}
+}
+
 // Even without riders, a deck transport can deploy as a mobile spawn point.
 TEST(Titan_BotsDeployEmptyDeckTransport)
 {
