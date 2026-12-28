@@ -2301,7 +2301,7 @@ private:
 	TitanGrid& titanGrid(const GameWorld::TitanInfo& titan, int team);
 	static std::shared_ptr<TitanGrid> buildTitanGrid(const std::shared_ptr<const TitanGrid>& old, const physics::Vec3& low,
 		const physics::Vec3& high, float radius, uint32_t version,
-		const std::function<bool(const physics::Vec3&, const physics::Vec3&, float&)>& ray);
+		const std::function<bool(const physics::Vec3&, const physics::Vec3&, float&, uint32_t*)>& cast);
 	const GameWorld::TitanInfo* titanUnder(const std::vector<GameWorld::TitanInfo>& titans, const GameWorld::PlayerInfo& player);
 	const std::vector<float>& titanField(TitanGrid& grid, const GameWorld::TitanInfo& titan, int team, uint32_t part, const physics::Vec3& point,
 		bool nearest = false, float entryRadius = 0, uint32_t around = 0);

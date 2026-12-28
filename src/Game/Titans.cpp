@@ -1126,7 +1126,7 @@ std::vector<GameWorld::TitanInfo> GameWorld::titans() const
 	return list;
 }
 
-bool GameWorld::titanLocalRay(uint32_t titan, int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction) const
+bool GameWorld::titanLocalRay(uint32_t titan, int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction, uint32_t* material) const
 {
 	TP("titanLocalRay");
 	fraction = 1;
@@ -1142,6 +1142,9 @@ bool GameWorld::titanLocalRay(uint32_t titan, int team, const physics::Vec3& fro
 		return false;
 	}
 	fraction = hit.fraction;
+	if (material) {
+		*material = hit.material;
+	}
 	return true;
 }
 
@@ -1199,7 +1202,7 @@ std::shared_ptr<const GameWorld::TitanCollision> GameWorld::titanCollision(uint3
 	return made;
 }
 
-bool GameWorld::TitanCollision::ray(int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction) const
+bool GameWorld::TitanCollision::ray(int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction, uint32_t* material) const
 {
 	fraction = 1;
 	const physics::CollisionWorld* mesh = (team == 1 || team == 2) && teamSoldier[team - 1] ? teamSoldier[team - 1].get() : soldier.get();
@@ -1208,6 +1211,9 @@ bool GameWorld::TitanCollision::ray(int team, const physics::Vec3& from, const p
 		return false;
 	}
 	fraction = hit.fraction;
+	if (material) {
+		*material = hit.material;
+	}
 	return true;
 }
 

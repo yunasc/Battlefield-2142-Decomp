@@ -903,6 +903,55 @@ TEST(Titan_StaleRepairTargetMendsNothingFromAfar)
 	CHECK(fromAfar == 0 && settingOff == 0 && nextLife == 0);
 }
 
+// The vehicle bays' shields in the Titans' roofs (as_titan_vb_shield, eu_forcefield_big: material 0x29a, standing after
+// the outer shield is down) kill an enemy who touches them: no landing spot of the boarding pods is on one.
+TEST(Titan_BotLandingSpotsKeepOffTheBayShield)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	TitanLevel level(gameDir, "Suez_Canal", 48, true, "mods/Project_Remaster_v17_Final");
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	for (int team : {1, 2}) {
+		CHECK(level.titan(team) != nullptr);
+		if (!level.titan(team)) return;
+		level.world->setHitPoints(level.titan(team)->object, 6e6f * 0.5f);
+	}
+	level.run(1);
+	game::BotSettings settings;
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	bots.prepareTitanGrids();
+	for (int team : {1, 2}) {
+		const std::vector<physics::Vec3> spots = bots.titanLandingSpots(3 - team, team);
+		CHECK(spots.size() >= 20);
+		const uint32_t titan = level.titan(3 - team)->object;
+		int stood = 0, died = 0;
+		std::string where;
+		const size_t step = std::max<size_t>(1, spots.size() / 40);
+		for (size_t i = 0; i < spots.size(); i += step) {
+			const int id = level.world->addPlayer("Lander" + std::to_string(team) + "_" + std::to_string(i), team, true);
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->spawnSoldier(id) && level.world->playerInfo(id, info));
+			CHECK(level.world->setSoldierPosition(info.soldier, spots[i] + physics::Vec3 {0, 1.3f, 0}));
+			level.run(0.5f);
+			++stood;
+			if (!level.world->playerInfo(id, info) || !info.alive) {
+				++died;
+				const physics::Vec3 l = level.world->titanToLocal(titan, spots[i]);
+				char at[60];
+				std::snprintf(at, sizeof at, " %.1f/%.1f/%.1f", l.x, l.y, l.z);
+				where += at;
+			}
+		}
+		std::fprintf(stderr, "  team %d: %zu landing spots, %d tried, %d deadly:%s\n", team, spots.size(), stood, died, where.c_str());
+		CHECK(died == 0);
+	}
+}
+
 // enhanced.botTitan: with the consoles down (the core's doors open) the
 // walking grids, of which only the changed box is cast again, come out as
 // grids made whole.

@@ -330,19 +330,20 @@ BotManager::TitanGrid& BotManager::titanGrid(const GameWorld::TitanInfo& titan, 
 			held->rebuild.applyAt = m_tick + kTitanJobDelay;
 			held->rebuild.job = workers().post([made, old, low, high, radius, version, collision, team] {
 				*made = buildTitanGrid(old, low, high, radius, version,
-					[&](const physics::Vec3& a, const physics::Vec3& b, float& f) { return collision->ray(team, a, b, f); });
+					[&](const physics::Vec3& a, const physics::Vec3& b, float& f, uint32_t* m) { return collision->ray(team, a, b, f, m); });
 			});
 			return *held;
 		}
 	}
 	held = buildTitanGrid(old, low, high, titan.radius, version,
-		[&](const physics::Vec3& a, const physics::Vec3& b, float& f) { return m_world.titanLocalRay(titan.object, team, a, b, f); });
+		[&](const physics::Vec3& a, const physics::Vec3& b, float& f, uint32_t* m) { return m_world.titanLocalRay(titan.object, team, a, b, f, m); });
 	return *held;
 }
 
 std::shared_ptr<BotManager::TitanGrid> BotManager::buildTitanGrid(const std::shared_ptr<const TitanGrid>& old, const physics::Vec3& low,
-	const physics::Vec3& high, float radius, uint32_t version, const std::function<bool(const physics::Vec3&, const physics::Vec3&, float&)>& ray)
+	const physics::Vec3& high, float radius, uint32_t version, const std::function<bool(const physics::Vec3&, const physics::Vec3&, float&, uint32_t*)>& cast)
 {
+	const auto ray = [&](const physics::Vec3& a, const physics::Vec3& b, float& f) { return cast(a, b, f, nullptr); };
 	auto made = std::make_shared<TitanGrid>();
 	TitanGrid& g = *made;
 	g.version = version;
@@ -373,10 +374,12 @@ std::shared_ptr<BotManager::TitanGrid> BotManager::buildTitanGrid(const std::sha
 				continue;
 			}
 			float y = kTop, f = 1;
-			for (int n = 0; n < 24 && y > kBottom + 1 && ray({x, y, z}, {x, kBottom, z}, f); ++n) {
+			uint32_t material = 0;
+			for (int n = 0; n < 24 && y > kBottom + 1 && cast({x, y, z}, {x, kBottom, z}, f, &material); ++n) {
 				const float floor = y + (kBottom - y) * f;
 				float up = 1;
-				if (!ray({x, floor + 0.35f, z}, {x, floor + kHeadroom, z}, up)) {
+				// Material 0x29a kills who touches it (GameWorld::roadKill): the vehicle bays' shields in the roof are no floor.
+				if (material != 0x29a && !ray({x, floor + 0.35f, z}, {x, floor + kHeadroom, z}, up)) {
 					column.push_back(static_cast<int>(g.cells.size()));
 					g.cells.push_back({{x, floor, z}, {}, {}});
 					fromOld.push_back(-1);
@@ -494,7 +497,7 @@ void BotManager::prepareTitanGrids(uint32_t titanObject)
 					made.push_back(grid);
 					jobs.push_back({{titan.object, team}, workers().post([grid, collision, team, version, radius] {
 						*grid = buildTitanGrid(nullptr, {}, {}, radius, version,
-							[&](const physics::Vec3& a, const physics::Vec3& b, float& f) { return collision->ray(team, a, b, f); });
+							[&](const physics::Vec3& a, const physics::Vec3& b, float& f, uint32_t* m) { return collision->ray(team, a, b, f, m); });
 					})});
 				}
 			}

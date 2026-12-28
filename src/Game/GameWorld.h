@@ -3129,7 +3129,7 @@ public:
 	// own frame against what `team`'s soldiers meet of it (false when
 	// clear), the frame's two transforms, and a count that changes whenever
 	// those meshes are rebuilt (a part went down).
-	bool titanLocalRay(uint32_t titan, int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction) const;
+	bool titanLocalRay(uint32_t titan, int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction, uint32_t* material = nullptr) const;
 	// A round's segment in the Titan's frame as the rounds meet the Titan
 	// (its projectile LOD and posed collision parts): the owner of the first
 	// face (a part's id, the Titan's for the hull), 0 when it meets none.
@@ -3151,7 +3151,7 @@ public:
 		std::vector<Part> parts;
 		float partReach = 0;
 		std::map<uint32_t, int64_t> armour; // each Titan part's id: its armor.defaultMaterial (-1 without one)
-		bool ray(int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction) const;
+		bool ray(int team, const physics::Vec3& from, const physics::Vec3& to, float& fraction, uint32_t* material = nullptr) const;
 		uint32_t shot(const physics::Vec3& from, const physics::Vec3& to) const;
 	};
 	std::shared_ptr<const TitanCollision> titanCollision(uint32_t titan) const;
