@@ -2621,21 +2621,26 @@ void BotManager::warnOfGrenades(Bot& bot, const GameWorld::PlayerInfo& self)
 		if (round.player < 0) {
 			continue;
 		}
-		GameWorld::PlayerInfo thrower;
-		if (!m_world.playerInfo(round.player, thrower)) {
-			continue;
-		}
 		const auto held = m_inHand.find(round.player);
 		if (held == m_inHand.end() || held->second.weapon.empty()) {
 			continue;
 		}
-		const WeaponAi w = weaponAi(held->second.weapon);
-		if (!w.thrown || w.explosionRadius <= 0 || w.explodesOnImpact) {
+		InHand& inHand = held->second;
+		if (inHand.warnTick != m_tick) {
+			const WeaponAi w = weaponAi(inHand.weapon);
+			inHand.warnRadius = w.thrown && !w.explodesOnImpact ? w.explosionRadius : 0;
+			inHand.warnTick = m_tick;
+		}
+		if (inHand.warnRadius <= 0) {
 			continue;
 		}
 		physics::Vec3 to = round.position - self.position;
 		const float d = std::sqrt(physics::lengthSquared(to));
-		if (d >= w.explosionRadius || d <= 1e-5f) {
+		if (d >= inHand.warnRadius || d <= 1e-5f) {
+			continue;
+		}
+		GameWorld::PlayerInfo thrower;
+		if (!m_world.playerInfo(round.player, thrower)) {
 			continue;
 		}
 		to = to * (1 / d);
@@ -2644,7 +2649,7 @@ void BotManager::warnOfGrenades(Bot& bot, const GameWorld::PlayerInfo& self)
 			continue;
 		}
 		bot.grenadeAt = round.position;
-		bot.grenadeStamp = held->second.since;
+		bot.grenadeStamp = inHand.since;
 	}
 }
 

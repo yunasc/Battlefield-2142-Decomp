@@ -3715,10 +3715,13 @@ TEST(Bots_HumanGettingOutKeepsBotsOffForSevenSeconds)
 // (0x10064850): a teammate's thrown grenade within its explosion radius in
 // front of a bot sends it away (15 m, 0x10065360) until 2.8 s after the
 // thrower took the grenade in hand. A weapon that explodes on impact
-// doesn't warn.
+// doesn't warn. The weapon in the thrower's hand counts, as the console has
+// it now: made harmless in flight, it warns no more once the thrower changed weapon.
 TEST(Bots_GrenadeWarning)
 {
-	for (bool onImpact : {false, true}) {
+	enum Case { Plain, OnImpact, MadePlainInFlight, MadePlainWithRifleInHand };
+	for (const Case is : {Plain, OnImpact, MadePlainInFlight, MadePlainWithRifleInHand}) {
+		const bool onImpact = is != Plain;
 		Field field;
 		world::ObjectTemplate* frag = field.templates.create("GenericFireArm", "test_frag");
 		frag->settings()["itemIndex"] = "4";
@@ -3772,11 +3775,24 @@ TEST(Bots_GrenadeWarning)
 		bool avoided = false;
 		int ticks = 0;
 		for (; ticks < 30 * 2; ++ticks) {
+			if (is == MadePlainWithRifleInHand && ticks == 5) {
+				input = {};
+				input.selectItem = 3;
+				field.world->setInput(thrower, input);
+			}
+			if (is >= MadePlainInFlight && ticks == 15) {
+				CHECK(!avoided && !field.world->projectiles().empty());
+				bots.liveSettings().weapons.at("test_frag").explodesOnImpact = false;
+				game::GameWorld::PlayerInfo now; // the bot has turned: the thrower in front of it again
+				field.world->playerInfo(bot, now);
+				const float ahead = now.yaw * 3.14159265f / 180;
+				field.move(thrower, now.position.x + 3 * std::sin(ahead), now.position.z + 3 * std::cos(ahead));
+			}
 			bots.update(1 / 30.0f);
 			field.world->tick(1 / 30.0f);
 			avoided = avoided || bots.behaviour(bot) == "Avoid";
 		}
-		CHECK(avoided != onImpact);
+		CHECK(avoided == (is == Plain || is == MadePlainInFlight));
 		settle(bots, 1.5f, field.world.get()); // past 2.8 s after taking it in hand
 		CHECK(bots.behaviour(bot) != "Avoid");
 		if (!onImpact) {

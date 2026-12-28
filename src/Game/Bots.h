@@ -2274,6 +2274,10 @@ private:
 		int slot = -1;
 		std::string weapon;
 		float since = 0;
+		// The explosion radius warnOfGrenades() warns of, 0 for none, worked out
+		// once in an update: every bot asks it of every round.
+		float warnRadius = 0;
+		long warnTick = -1;
 	};
 	std::map<int, InHand> m_inHand;
 	// The grenade warning (0x1004eab0) and the horn (0x100a5c00).
