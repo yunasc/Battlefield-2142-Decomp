@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 #include <sstream>
 
 namespace dice::hfe::game {
@@ -3640,6 +3641,7 @@ void BotManager::act(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 			bot.arbitration.replan = true; // seated or out: that plan is done
 		}
 		bot.endPlan();
+		bot.planAim = {}; // another gun: 0x10098200 ends the plan; here its aim alone starts afresh
 		bot.seatedVehicle = self.vehicle;
 		bot.seatedSeat = self.seat;
 		bot.seatedAt = m_time;
@@ -7264,8 +7266,10 @@ AimGains BotManager::aimGainsOf(const GameWorld::PlayerInfo& self) const
 // 0x1008e6a0 / 0x1008e6e0) runs the same controller on the point, its
 // rate from the last angles; MouseTurretAimAt's constructor 0x1008e930.
 void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& point,
-	const physics::Vec3& pointVelocity, bool hasTarget, const std::string& leadWeapon, SoldierInput& input, float seconds)
+	const physics::Vec3& pointVelocity, bool hasTarget, const std::string& leadWeapon, SoldierInput& input, float seconds,
+	Bot::AimHistory* plan)
 {
+	Bot::AimHistory& history = plan ? *plan : bot.aimHistory;
 	// A plan's aim (MouseTurretLookAt / MouseTurretAimAt, 0x1008e6e0 /
 	// 0x1008e940) pauses the sensing agent's look-around (0x100d51c0).
 	if (!bot.look.quiet) {
@@ -7314,7 +7318,7 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	// writing a direction (never bracketing the target) leaves 0x1008e940's
 	// zeroed local; here it leaves the straight line.
 	physics::Vec3 want = point;
-	bool indirect = false;
+	bool solved = true, indirect = false;
 	const ai::RoundModel round = leadWeapon.empty() ? ai::RoundModel {} : roundModel(leadWeapon, &indirect);
 	if (round.speed > 0) {
 		const float yr = trueYaw * kRadians, pr = truePitch * kRadians;
@@ -7322,10 +7326,11 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 		if (gunning) {
 			forward = hull.transform(forward);
 		}
-		bot.lead.setup(toAi(point - eye), toAi(pointVelocity), toAi(self.velocity), toAi(forward), m_time, round);
+		history.lead.setup(toAi(point - eye), toAi(pointVelocity), toAi(self.velocity), toAi(forward), m_time, round);
 		const float reach = std::sqrt(physics::lengthSquared(point - eye));
 		ai::Vec3 direction = toAi((point - eye) * (1 / std::max(reach, 1e-3f))), impact;
-		if (bot.lead.solve(m_time, 0.5f, indirect, direction, impact)) {
+		solved = history.lead.solve(m_time, 0.5f, indirect, direction, impact);
+		if (solved) {
 			want = eye + physics::Vec3 {direction.x, direction.y, direction.z} * reach;
 		}
 	}
@@ -7333,36 +7338,53 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	const float wantPitch = pitchOf(want);
 	const float ey = angleBetween(trueYaw, wantYaw) * kRadians;
 	const float ep = (wantPitch - truePitch) * kRadians;
-	// enhanced.botMovement (not retail, whose controller carries its errors
-	// and aim point across a change of target): a gunner's derivative and
-	// lead start afresh on a new target, and its yaw error's change is taken
-	// the short way round.
+	// enhanced.botMovement (not retail): a gunner's look starts afresh on a
+	// change of target, and its yaw error's change is taken the short way
+	// round. A fire plan's history starts with the plan, in retail too.
 	const bool freshAim = gunning && m_settings.playerLikeMovement();
 	const int aimTarget = hasTarget ? bot.target : -1;
-	const bool aimTargetChanged = freshAim && aimTarget != bot.lastAimTarget;
+	const bool aimTargetChanged = !plan && freshAim && aimTarget != bot.lastAimTarget;
 	bot.lastAimTarget = aimTarget;
 	float wy = 0, wp = 0;
-	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(bot.lastAimPoint) > 0) {
+	if (!aimTargetChanged && seconds > 0 && physics::lengthSquared(history.way) > 0) {
 		// The way aimed along last time to this one (0x1008e940: 0x100d99e0's
 		// stored direction before the solve): the bot's own walk counts too.
-		wy = angleBetween(yawOf(eye + bot.lastAimPoint), wantYaw) * kRadians / seconds;
-		wp = (wantPitch - pitchOf(eye + bot.lastAimPoint)) * kRadians / seconds;
+		wy = angleBetween(yawOf(eye + history.way), wantYaw) * kRadians / seconds;
+		wp = (wantPitch - pitchOf(eye + history.way)) * kRadians / seconds;
 	}
-	bot.lastAimPoint = want - eye; // from the eye, not a place in the world
-	bot.pitchErrors[static_cast<size_t>(bot.pitchErrorCount++ % 10)] = ep;
+	const float pitchErrorDelta = aimTargetChanged ? 0.0f : ep - history.pitchError;
+	const float yawErrorDelta = aimTargetChanged ? 0.0f
+		: freshAim ? std::remainder(ey - history.yawError, 2 * 3.14159265f) : ey - history.yawError;
+	const auto remember = [&](Bot::AimHistory& h) {
+		h.way = want - eye; // from the eye, not a place in the world
+		h.yawError = ey;
+		h.pitchError = ep;
+		h.pitchErrors[static_cast<size_t>(h.pitchErrorCount++ % 10)] = ep;
+	};
 	float average = 0;
-	const int n = std::min(bot.pitchErrorCount, 10);
-	for (int i = 0; i < n; ++i) {
-		average += bot.pitchErrors[static_cast<size_t>(i)];
+	if (plan) {
+		// A tenth of the ten errors before this one, zeros at first (0x100e5d40, asked at 0x1008ec3a before the store).
+		average = std::accumulate(plan->pitchErrors.begin(), plan->pitchErrors.end(), 0.0f) * 0.1f;
+		remember(*plan);
+		bot.aimHistory.lead = plan->lead; // the aim on foot searches on from it, as before
+		if (!solved) {
+			plan->way = {}; // no rate from a way that wasn't solved (+0x1d0)
+		}
 	}
-	average /= static_cast<float>(std::max(n, 1));
+	remember(bot.aimHistory);
+	if (!plan) {
+		const int n = std::min(history.pitchErrorCount, 10);
+		for (int i = 0; i < n; ++i) {
+			average += history.pitchErrors[static_cast<size_t>(i)];
+		}
+		average /= static_cast<float>(n);
+	}
 	// Pitch.
 	float lead = g.angleSpeed * wp;
 	if ((ep > 0) == (wp > 0)) {
 		lead *= 0.5f;
 	}
 	const float bias = average < -1e-4f ? -std::min(0.75f, -20 * average) : 0.0f;
-	const float pitchErrorDelta = aimTargetChanged ? 0.0f : ep - bot.pitchError;
 	float up = bias - g.proportional * ep - g.derivative * pitchErrorDelta + lead;
 	up = std::clamp(up, -4.0f, 4.0f) * 0.5f;
 	if (up != 0 && std::fabs(up) < 0.01f) {
@@ -7376,15 +7398,11 @@ void BotManager::aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics:
 	if ((ey > 0) != (wy > 0)) { // 0x100e5c15: the error comes negated (0x1008ec0f), the rate does not
 		yawLead *= 0.5f;
 	}
-	const float yawErrorDelta = aimTargetChanged ? 0.0f
-		: freshAim ? std::remainder(ey - bot.yawError, 2 * 3.14159265f) : ey - bot.yawError;
 	float right = -gain * ey - g.derivative * yawErrorDelta + yawLead;
 	right = std::clamp(right, -limit, limit);
 	if (std::fabs(right) < 0.001f) {
 		right = 0; // the soldier's dead zone (0x0091fdc0)
 	}
-	bot.pitchError = ep;
-	bot.yawError = ey;
 	// Zoomed in, a unit turns the soldier by the field of view over the
 	// camera's times mouseSpeedMod (0x00586420).
 	const float zoomScale = !self.vehicle && bot.zoom.level() > 0
@@ -7801,6 +7819,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		bot.firePlanBuilt = true;
 		bot.manoeuvre = bot.chase = false;
 		bot.backOffAt = -1e9f;
+		bot.planAim = {}; // its aim object too (0x100d9740)
 		// A guided weapon's plan on foot keeps its own order spot.
 		const bool guided = !self.vehicle && guidanceKind(m_world.templates().find(weaponName(self, bot.weaponSlot))) != 0;
 		bot.orderMove = guided ? guidedOrderSpot(self, bot.orderSpot) : fireKeepsToOrder(bot, self, target, &bot.orderSpot);
@@ -7923,13 +7942,13 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		if (horizontal2(bot.orderSpot - self.position) > 2.0f * 2.0f) {
 			// The walk's own look (steer's aim at its steering point) is not
 			// the plan's: the aim controller's state stays the target's.
-			const float pitch = bot.pitch, yawError = bot.yawError, pitchError = bot.pitchError;
-			const physics::Vec3 aimPoint = bot.lastAimPoint;
+			const float pitch = bot.pitch, yawError = bot.aimHistory.yawError, pitchError = bot.aimHistory.pitchError;
+			const physics::Vec3 way = bot.aimHistory.way;
 			steer(bot, self, bot.orderSpot, 450000 + bot.goalOrder, seconds, input);
 			bot.pitch = pitch;
-			bot.yawError = yawError;
-			bot.pitchError = pitchError;
-			bot.lastAimPoint = aimPoint;
+			bot.aimHistory.yawError = yawError;
+			bot.aimHistory.pitchError = pitchError;
+			bot.aimHistory.way = way;
 			// The walk goes by throttle and strafe against the aim's look
 			// (steer, the plan's own steering statement 0x100cd3b0).
 			input.turn = 0;
@@ -8016,7 +8035,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		}
 	}
 	aim(bot, self, aimPoint, inSight && !lob && !guidedPlan ? target.velocity : physics::Vec3 {}, true,
-		lob || guidedPlan ? std::string() : weaponTemplate, input, seconds);
+		lob || guidedPlan ? std::string() : weaponTemplate, input, seconds, gunning ? &bot.planAim : nullptr);
 
 	// The firing pose, standing still and not turning (the SoldierPose
 	// statement 0x1008e4e0 / 0x1008e4f0: standing while the throttle, strafe
@@ -8054,7 +8073,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	if (gunning) {
 		cur = hull.transform(cur);
 	}
-	const physics::Vec3 wantDir = bot.lastAimPoint * (1 / std::max(std::sqrt(physics::lengthSquared(bot.lastAimPoint)), 0.001f));
+	const physics::Vec3 wantDir = bot.aimHistory.way * (1 / std::max(std::sqrt(physics::lengthSquared(bot.aimHistory.way)), 0.001f));
 	// 0x100777a0's reach: the weapon's allowedDeviation, 1 m for a vehicle's
 	// explosive weapon at a soldier (the test: ai::aimOnTarget).
 	ai::AimGate gate;
@@ -8602,18 +8621,11 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 	// last errors (+0x18 / +0x1c) and no lead: the plan's aim keeps its
 	// errors, aim point and pitch history, or its derivative and bias read
 	// the walk's look.
-	const physics::Vec3 aimPoint = bot.lastAimPoint;
+	const Bot::AimHistory history = bot.aimHistory;
 	const int aimTarget = bot.lastAimTarget;
-	const float yawError = bot.yawError, pitchError = bot.pitchError;
-	const std::array<float, 10> pitchErrors = bot.pitchErrors;
-	const int pitchErrorCount = bot.pitchErrorCount;
 	aim(bot, self, eye + d * 5.0f, {}, false, {}, input, seconds);
-	bot.lastAimPoint = aimPoint;
+	bot.aimHistory = history;
 	bot.lastAimTarget = aimTarget;
-	bot.yawError = yawError;
-	bot.pitchError = pitchError;
-	bot.pitchErrors = pitchErrors;
-	bot.pitchErrorCount = pitchErrorCount;
 	bot.look.quiet = false;
 	bot.follower.progress(toAi(self.position), std::fabs(input.throttle), m_time);
 	return true;
@@ -8715,6 +8727,7 @@ bool BotManager::driveFirePlan(Bot& bot, const GameWorld::PlayerInfo& self, cons
 			if (bot.moveFailed) {
 				// The move failed: the plan ends there, before ForgetObject.
 				bot.chase = false;
+				bot.planAim = {}; // the plan is over: its aim alone starts afresh here
 				stop();
 				return true;
 			}

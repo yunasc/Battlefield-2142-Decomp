@@ -1240,20 +1240,27 @@ private:
 		// its distance, while both hold).
 		int planTarget = -1;
 		int planSlot = 0;
-		physics::Vec3 lastAimPoint;
-		int lastAimTarget = -2; // derivative and lead history are local to an aim target
-		// The aim's ballistic lead (the aim object's solver record,
-		// 0x100d9a60 -> 0x100fa6f0).
-		ai::LeadSolver lead;
-		float yawError = 0, pitchError = 0;
+		// What an aim keeps between its ticks. planAim is a gunner's fire
+		// plan's own (the aim object 0x100d9740, zeroed when made), begun
+		// with each plan; aimHistory is that of the looks and of the aim on
+		// foot, which every aim writes. shortcut: a retail plan has two aim
+		// objects (its firing and its aim-only branch), here one; split it
+		// when the two branches are ported.
+		struct AimHistory {
+			physics::Vec3 way; // aimed along last time, from the eye (zero: none)
+			ai::LeadSolver lead; // the solver record (0x100d9a60 -> 0x100fa6f0)
+			float yawError = 0, pitchError = 0;
+			std::array<float, 10> pitchErrors {};
+			int pitchErrorCount = 0;
+		};
+		AimHistory aimHistory, planAim;
+		int lastAimTarget = -2; // enhanced.botMovement: a gunner's look starts afresh on a change
 		// The aim controller's gains, from the control object's ControlInfo
 		// (the seat's, or the soldier's on foot): looked up once per
 		// control object (vehicle, seat), not per tick.
 		AimGains gains;
 		uint32_t gainsVehicle = 0;
 		int gainsSeat = -2;
-		std::array<float, 10> pitchErrors {};
-		int pitchErrorCount = 0;
 		float pitch = 0;          // the look's pitch, degrees
 		float devYaw = 0, devPitch = 0; // the aim deviation applied (degrees)
 		bool tapped = false;      // Trigger: pressed last tick
@@ -1789,9 +1796,9 @@ private:
 	// Plans (what the chosen behaviour does).
 	void fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds);
 	// `leadWeapon`: the weapon whose round the aim leads the point for
-	// (empty: no lead).
+	// (empty: no lead). `plan`: a gunner's fire plan's own history.
 	void aim(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& point, const physics::Vec3& pointVelocity,
-		bool hasTarget, const std::string& leadWeapon, SoldierInput& input, float seconds);
+		bool hasTarget, const std::string& leadWeapon, SoldierInput& input, float seconds, Bot::AimHistory* plan = nullptr);
 	// The round the AI weapon template describes for the solver (0x00892be0):
 	// the muzzle speed, the drag and the gravity; `indirect` its
 	// weaponTemplate.indirect (+0).

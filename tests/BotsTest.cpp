@@ -120,9 +120,15 @@ struct BotManagerTestAccess {
 	static bool firePlanHolds(const BotManager& manager, const GameWorld::PlayerInfo& self, const GameWorld::PlayerInfo& target) {
 		return manager.firePlanHolds(self, target);
 	}
-	static void fire(BotManager& manager, const GameWorld::PlayerInfo& self) {
+	static SoldierInput fire(BotManager& manager, const GameWorld::PlayerInfo& self) {
 		SoldierInput input;
 		manager.fire(bot(manager, self.id), self, input, 1.0f / 30);
+		return input;
+	}
+	// Any other behaviour's look or aim at a point.
+	static void lookAt(BotManager& manager, const GameWorld::PlayerInfo& self, const physics::Vec3& point, bool target) {
+		SoldierInput input;
+		manager.aim(bot(manager, self.id), self, point, {}, target, {}, input, 1.0f / 30);
 	}
 	static void planFire(BotManager& manager, const GameWorld::PlayerInfo& self) { manager.planFire(bot(manager, self.id), self, true); }
 	// One round of the bot's own loop on a snapshot: Bot::think (the weights, the urgencies, the arbiter), then its plan.
@@ -904,6 +910,16 @@ TEST(Bots_StuckVehicleMoveBrakesAndFails)
 			CHECK(input.strafe == 0);                       // no steering
 			CHECK(std::string(kind) == "Car" ? input.throttle < 0 : input.throttle == 0); // the car brakes, the walker lets go
 		}
+		// A fire plan's chase that ends so ends the plan: its aim starts afresh, the target is kept.
+		game::GameWorld::PlayerInfo target;
+		const int enemy = field.soldier(1, false, goal.x, goal.z);
+		CHECK(field.world->playerInfo(enemy, target));
+		target.position = goal;
+		bot.target = enemy;
+		bot.followId = 400000 + enemy;
+		bot.planAim.pitchErrorCount = 5;
+		CHECK(game::BotManagerTestAccess::firePlanDrive(bots, self, target, false));
+		CHECK(bot.moveFailed && bot.target == enemy && bot.planAim.pitchErrorCount == 0);
 		// Another goal clears it (0x100923a0) and the move runs again.
 		game::SoldierInput input;
 		CHECK(game::BotManagerTestAccess::driveTo(bots, self, {-8, 0, 5}, 1001, input));
@@ -5844,6 +5860,239 @@ TEST(Bots_KillsAStationaryEnemy)
 	CHECK(field.hits(bot) >= 3 && field.fired(bot) > field.hits(bot));
 }
 
+// A fire plan's aim object is made with the plan (0x100795a0 -> 0x100d9740)
+// and starts from nothing. The numbers are 1.51's own step 0x1008e940 and
+// controller 0x100e5820 run in an emulator, with no drop: a gun at rest, A 2
+// degrees right and 1 down of it, B 6 degrees left; `right` and `up` are the
+// controller's outputs, up halved. The gun never turns here (no world tick),
+// so each call sees the same error.
+TEST(Bots_GunnerAimStartsWithItsFirePlan)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	for (const bool enhanced : {false, true}) {
+		CarField field(gameDir);
+		// A moving yaw bundle takes the controller's output as it is, 5 degrees a unit.
+		field.templates.find("car_base")->settings()["maxSpeed"] = "25/0/0";
+		field.templates.find("car_base")->settings()["acceleration"] = "500/0/0";
+		field.templates.create("GenericProjectile", "bullet");
+		std::string& velocity = field.templates.find("car_firearm")->settings()["velocity"];
+		velocity = "0"; // no solver: straight at the point, as the emulated solve gave
+		field.templates.create("Soldier", "pac_light_soldier")->settings()["armor.maxHitPoints"] = "100";
+		const uint32_t car = field.car("car", 3, 0);
+		const int id = field.soldier("Gunner", true, 0, 0);
+		field.ticks(90);
+		field.board(id, 1);
+		field.settings.skill = 1;
+		field.settings.enhanced = field.settings.botMovement = &enhanced;
+		game::BotManager bots(*field.world, field.settings);
+		using Access = game::BotManagerTestAccess;
+		auto& bot = Access::bot(bots, id);
+		const game::GameWorld::PlayerInfo self = field.info(id);
+		CHECK(self.vehicle == car && self.seat == 1);
+		physics::Vec3 origin;
+		physics::Mat3 hull;
+		float gunYaw = 0, gunPitch = 0;
+		CHECK(field.world->gunFrame(car, 1, origin, hull) && field.world->gunAim(car, 1, gunYaw, gunPitch));
+		const float radian = 3.14159265f / 180;
+		// The point 50 m off, so many degrees right of the gun and above it.
+		const auto at = [&](float right, float above) {
+			const float y = (gunYaw + right) * radian, p = (gunPitch + above) * radian;
+			return origin + hull.transform({std::sin(y) * std::cos(p), std::sin(p), std::cos(y) * std::cos(p)}) * 50.0f;
+		};
+		const auto place = [&](int who, float right, float above) {
+			field.world->setSoldierPosition(field.info(who).soldier, at(right, above) - physics::Vec3 {0, 1, 0});
+		};
+		int enemies[2];
+		for (int& enemy : enemies) {
+			enemy = field.world->addPlayer("Enemy", 1, false);
+			field.world->spawnSoldier(enemy);
+			bot.known.push_back({});
+			bot.known.back().player = enemy;
+			bot.known.back().everSeen = bot.known.back().seenClear = true;
+		}
+		const int a = enemies[0], b = enemies[1];
+		place(a, 2, -1);
+		place(b, -6, 0);
+		const auto choose = [&](int target) { // the urgency's part
+			bot.target = target;
+			Access::planFire(bots, self);
+		};
+		const auto step = [&] { // the plan's
+			const game::SoldierInput input = Access::fire(bots, self);
+			return std::pair {input.turn / 5, (input.aimPitch - gunPitch) / 5};
+		};
+		const auto onA = [&] {
+			choose(a);
+			bot.firePlanBuilt = false;
+			for (int i = 0; i < 10; ++i) {
+				step();
+			}
+		};
+		const auto gains = [&](float p, float d, float speed) {
+			step(); // the seat's are looked up once
+			bot.gains.proportional = p;
+			bot.gains.derivative = d;
+			bot.gains.angleSpeed = speed;
+		};
+		const auto is = [](const char* what, float value, float expected) {
+			if (!near(value, expected, 0.002f)) {
+				std::printf("  %s: %.4f, not %.4f\n", what, value, expected);
+			}
+			CHECK(near(value, expected, 0.002f));
+		};
+
+		choose(a);
+		gains(-4, -1, 1.5f);
+		onA();
+		is("the same plan", step().first, 0.1395f);
+
+		// B chosen in a think that another behaviour wins: the plan has not begun.
+		choose(b);
+		CHECK(!bot.firePlanBuilt);
+		Access::lookAt(bots, self, at(40, 5), false);
+		is("a new plan on B", step().first, -0.5234f);
+		is("its second tick", step().first, -0.4187f);
+
+		// Looks and other aims between a plan's ticks are not its own.
+		onA();
+		Access::lookAt(bots, self, at(-50, 10), false);
+		Access::lookAt(bots, self, at(30, 10), true);
+		is("the same plan after a look", step().first, 0.1395f);
+
+		// Fire resumed on the same target after another behaviour.
+		bot.firePlanBuilt = false;
+		auto [right, up] = step();
+		is("a new plan on A", right, 0.1744f);
+		is("its pitch", up, -0.0436f);
+
+		// The same target with another weapon, and in a vehicle since.
+		onA();
+		bot.planSlot = bot.seatWeapon + 1;
+		choose(a);
+		is("another weapon", step().first, 0.1744f);
+		onA();
+		bot.firePlanUnit = car;
+		is("the target got out", step().first, 0.1744f);
+		// Lost and found again.
+		onA();
+		bot.target = bot.planTarget = -1;
+		choose(a);
+		is("found again", step().first, 0.1744f);
+		// The solver's record goes on to the aim on foot.
+		velocity = "1000";
+		step();
+		CHECK(bot.planAim.lead.angle() != 666 && bot.aimHistory.lead.angle() == bot.planAim.lead.angle());
+		velocity = "0";
+		// Another seat of the same kind (act sees it before the plan runs).
+		onA();
+		bot.equipment = "Fixed";
+		bot.seatedVehicle = car + 1;
+		bot.seatedSeat = 1;
+		bot.pattern = "BBPFireInfantery";
+		Access::act(bots, self);
+		is("another seat's first ticks: its error", bot.planAim.yawError, 2 * radian);
+		CHECK(bot.planAim.pitchErrorCount == 1);
+
+		// as_tank's driving gains (at this gunner's seat): a strong derivative.
+		gains(-1.5f, -20, 0);
+		onA();
+		is("as_tank, the same plan", step().first, 0.0523f);
+		choose(b);
+		is("as_tank, a new plan on B", step().first, -2.2508f);
+		is("as_tank, its second tick", step().first, -0.1570f);
+		bot.firePlanBuilt = false;
+		choose(a);
+		is("as_tank, a new plan on A", step().first, 0.7499f);
+
+		// The pitch's pull is a tenth of the last ten errors' sum, this one not
+		// yet among them; past ten the oldest go.
+		gains(-1, 0, 0);
+		choose(a);
+		bot.firePlanBuilt = false;
+		std::vector<float> errors;
+		for (int i = 0; i < 14; ++i) {
+			const float below = -2 - 0.1f * static_cast<float>(i);
+			place(a, 2, below);
+			float sum = 0;
+			for (size_t j = errors.size() > 10 ? errors.size() - 10 : 0; j < errors.size(); ++j) {
+				sum += errors[j];
+			}
+			const float error = below * radian;
+			const float mean = sum / 10;
+			const float bias = mean < -1e-4f ? -std::min(0.75f, -20 * mean) : 0.0f;
+			is("the pitch", step().second, std::max(0.5f * (bias + error), below / 5)); // not past the target
+			errors.push_back(error);
+		}
+
+		// No rate from a way that was not solved, though the errors are kept.
+		gains(-4, -1, 1.5f);
+		place(a, 2, 0);
+		choose(a);
+		bot.firePlanBuilt = false;
+		velocity = "0.5"; // under 1 m/s: the solver gives up
+		step();
+		velocity = "1000";
+		place(a, 4, 0);
+		is("after no solution", step().first, (4 * 4 + 2) * radian);
+		place(a, 5, 0);
+		is("after a solution", step().first, (4 * 5 + 1 + 1.5f * 30) * radian);
+
+		// Within a plan the error's change is raw; Enhanced takes the short way round.
+		gains(-0.1f, -0.1f, 0);
+		place(a, 179, 0);
+		choose(a);
+		bot.firePlanBuilt = false;
+		step();
+		place(a, -179, 0);
+		is("across the back", step().first, (-17.9f + 0.1f * (enhanced ? 2 : -358)) * radian);
+	}
+}
+
+// On foot the aim keeps its history across a change of target, and shares it
+// with the looks, as before: resetting it cost Cerbere's infantry its way.
+TEST(Bots_InfantryAimHistoryIsLeftAsItWas)
+{
+	Field field;
+	Console console;
+	game::BotSettings settings = scriptedSettings(console);
+	settings.skill = 1;
+	game::BotManager bots(*field.world, settings);
+	const int id = field.soldier(2, true, 0, 0);
+	const int a = field.soldier(1, false, 2, 20), b = field.soldier(1, false, 1, 20);
+	using Access = game::BotManagerTestAccess;
+	auto& bot = Access::bot(bots, id);
+	for (int enemy : {a, b}) {
+		bot.known.push_back({});
+		bot.known.back().player = enemy;
+		bot.known.back().everSeen = true;
+	}
+	game::GameWorld::PlayerInfo self;
+	CHECK(field.world->playerInfo(id, self));
+	bot.weaponSlot = self.inHandSlot;
+	bot.target = a;
+	for (int i = 0; i < 10; ++i) {
+		Access::fire(bots, self);
+	}
+	const auto before = bot.aimHistory;
+	CHECK(before.pitchErrorCount == 10 && before.yawError > 0);
+	CHECK(bot.planAim.pitchErrorCount == 0);
+	bot.target = b;
+	bot.firePlanBuilt = false;
+	const float turned = Access::fire(bots, self).turn;
+	CHECK(bot.aimHistory.pitchErrorCount == 11 && bot.planAim.pitchErrorCount == 0);
+	const float e = bot.aimHistory.yawError;
+	// The controller on the carried error and way.
+	const float rate = std::remainder(e - before.yawError, 6.2831853f) * 30; // it hasn't turned: the way moved as the error
+	const float right = std::clamp(7 * e + 0.01f * (e - before.yawError) + 0.4f * rate * ((e > 0) != (rate > 0) ? 0.5f : 1.0f), -4.0f, 4.0f);
+	const float degrees = e * 57.29578f;
+	std::printf("  on foot: %.3f degrees from %.3f to %.3f\n", turned, before.yawError * 57.29578f, degrees);
+	CHECK(5 * right < 0.5f * degrees); // the way's change holds it back; afresh it would turn 35 e
+	CHECK(near(turned, 5 * right, 0.01f));
+}
+
 // A seat gun's round leaves from where the bots aim it from
 // (GameWorld::gunFrame: the seat's next barrel, turned with the gun and the
 // hull), not from over the hull's centre.
@@ -6443,6 +6692,7 @@ TEST(Bots_GunnerDrivesItsYawBundleByItsLookInput)
 			last = yaw;
 		}
 	}
+	CHECK(game::BotManagerTestAccess::bot(bots, bot).planAim.pitchErrorCount > 0); // a driver's gun: the plan's own aim
 	const float hull = field.objects.find(id)->rotation().x;
 	const float limit = 3 * field.settings.skill + 1;
 	std::printf("  the bundled turret at %.1f off the hull (the enemy %.1f); its first tick %.3f, fastest %.2f degrees (the limit's %.2f)\n",
