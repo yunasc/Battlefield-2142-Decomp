@@ -34,6 +34,7 @@ TEST(FrameStats_ReportsMeanAndP95PerWindow)
 			// Mean (95*2 + 5*40)/100 = 3.9; the 95th of 100 is the first 40 ms one.
 			CHECK(report.find(" ticks 3.90/40.00/40.0") != std::string::npos);
 			CHECK(report.find(" sync 0.00/0.00/0.0") != std::string::npos);
+			CHECK(report.find("; p99: frame 60.00 ticks 40.00") != std::string::npos);
 		}
 	}
 	// The next window starts empty.

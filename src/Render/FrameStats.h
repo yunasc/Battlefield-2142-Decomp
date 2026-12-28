@@ -130,6 +130,7 @@ public:
 		std::snprintf(line, sizeof line, "frame-stats: %.1f s, %zu frames, %.1f fps, %zu over 50 ms; ms mean/p95/max:", seconds,
 			frames, static_cast<double>(frames) / seconds, hitches);
 		std::string report = hitch.empty() ? line : hitch + "\n" + line;
+		std::string worst = "; p99:"; // of the whole frame and of its ticks
 		for (int s = 0; s < StageCount; ++s) {
 			std::vector<uint64_t>& v = m_samples[s];
 			double sum = 0;
@@ -142,8 +143,15 @@ public:
 			std::snprintf(line, sizeof line, " %s %.2f/%.2f/%.1f", kNames[s], sum / static_cast<double>(v.size()) / 1e6,
 				static_cast<double>(v[at]) / 1e6, static_cast<double>(most) / 1e6);
 			report += line;
+			if (s == Frame || s == Ticks) {
+				const auto p99 = v.begin() + static_cast<std::ptrdiff_t>(std::min(v.size() - 1, v.size() * 99 / 100));
+				std::nth_element(v.begin(), p99, v.end());
+				std::snprintf(line, sizeof line, " %s %.2f", kNames[s], static_cast<double>(*p99) / 1e6);
+				worst += line;
+			}
 			v.clear();
 		}
+		report += worst;
 		if (m_counted) {
 			// "particle-stats: overdraw mean/p95/max: all 2.10/6.40/12.0 shaded 1.30/4.20/9.5 shaded-count 210/640/1200"
 			static const char* const kCounterNames[CounterCount] = {"all", "shaded", "shaded-count"};
