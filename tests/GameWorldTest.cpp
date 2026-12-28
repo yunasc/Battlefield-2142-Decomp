@@ -22,6 +22,7 @@
 #include "Physics/CollisionTemplateManager.h"
 #include "Physics/MaterialManager.h"
 #include "Terrain/Heightmap.h"
+#include "TelemetryFile.h"
 #include "TestMain.h"
 #include "World/Object.h"
 #include "World/ObjectTemplateManager.h"
@@ -8027,6 +8028,62 @@ TEST(GameWorld_UpsideDownLossOnceASecond)
 			CHECK(seen == (std::vector<float> {100, 100, 100, 100}));
 		}
 	}
+}
+
+// --telemetry: each loss of hit points with its cause, a vehicle's coming and
+// end, and the same hit points and random numbers as without it.
+TEST(GameWorld_TelemetryTellsTheCauses)
+{
+	uint64_t fingerprints[2] = {};
+	float left[2] = {};
+	for (const bool record : {false, true}) {
+		TelemetryFile file;
+		telemetry::Settings settings;
+		std::string error;
+		CHECK(telemetry::parseCategories("vehicle,damage", settings, error));
+		telemetry::Recorder out(settings); // before the world, which holds it
+		Range range;
+		range.collisionTemplates.add("jeep_mesh", boxMesh(1));
+		range.templates.registerType(20, "PlayerControlObject");
+		range.templates.registerType(23, "Engine");
+		range.templates.create("Engine", "jeep_engine")->settings()["engineType"] = "c_ETCar";
+		world::ObjectTemplate* jeep = range.templates.create("PlayerControlObject", "jeep");
+		makeMobile(*jeep, "jeep_mesh");
+		jeep->children().push_back({"jeep_engine", {}, {}});
+		jeep->settings()["armor.maxHitPoints"] = "100";
+		jeep->settings()["armor.criticalDamage"] = "50";
+		jeep->settings()["armor.hpLostWhileCriticalDamage"] = "18";
+		jeep->settings()["armor.hpLostWhileUpSideDown"] = "10";
+		const uint32_t car = range.objects.create(jeep, {0, 1, 3}, {0, 0, 180})->id();
+		if (record) {
+			CHECK(out.open(file.path.string(), {}, range.world->ticks()));
+			range.world->setTelemetry(&out);
+		}
+		range.world->startRound();
+		range.world->tick(1 / 30.0f); // the first upside-down loss
+		range.world->applyDamage(car, 45);
+		for (int i = 0; i < 40; ++i) {
+			range.world->tick(1 / 30.0f);
+		}
+		left[record] = range.world->hitPoints(car);
+		range.world->applyDamage(car, 1000);
+		fingerprints[record] = range.world->stateFingerprint();
+		if (!record) {
+			CHECK(file.lines().empty());
+			continue;
+		}
+		CHECK(out.finish(range.world->ticks(), "time"));
+		const std::string object = "\"object\":" + std::to_string(car) + ",";
+		CHECK(file.with({"\"e\":\"appeared\"", object, "\"type\":\"jeep\""}).size() == 1);
+		CHECK(file.with({"\"e\":\"wrecked\"", object}).size() == 1);
+		CHECK(file.with({"\"e\":\"state\"", object, "\"t\":30,"}).size() == 1);
+		CHECK(!file.with({"\"e\":\"hit\"", object, "\"cause\":\"rollover\"", "\"before\":100,\"after\":90,\"lost\":10,"}).empty());
+		CHECK(!file.with({"\"e\":\"hit\"", object, "\"cause\":\"fire\""}).empty());
+		CHECK(file.with({"\"e\":\"hit\"", object, "\"cause\":\"unknown\"", "\"attacker\":null"}).size() == 2); // applyDamage says none
+		CHECK(file.with({"\"destroyed\":true"}).size() == 1);
+	}
+	CHECK(left[0] == left[1]);
+	CHECK(fingerprints[0] == fingerprints[1]);
 }
 
 // The critical burn (0x00654de9) goes through the damage routine once a

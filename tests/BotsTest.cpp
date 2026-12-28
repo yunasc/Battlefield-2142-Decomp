@@ -18,6 +18,7 @@
 #include "Physics/CollisionTemplateManager.h"
 #include "Physics/MaterialManager.h"
 #include "Terrain/Heightmap.h"
+#include "TelemetryFile.h"
 #include "TestMain.h"
 #include "World/Object.h"
 #include "World/ObjectTemplateManager.h"
@@ -41,6 +42,14 @@ using namespace dice::hfe;
 namespace dice::hfe::game {
 // Drives the real BotManager goal and act paths with deterministic snapshots.
 struct BotManagerTestAccess {
+	static void record(BotManager& m, const std::vector<GameWorld::PlayerInfo>& p) {
+		m.m_players = p;
+		m.m_playerIndex.clear();
+		for (size_t i = 0; i < p.size(); ++i) {
+			m.m_playerIndex[p[i].id] = i;
+		}
+		m.recordBots();
+	}
 	static void idleSquad(BotManager& m, int state = 0) { m.m_squads[{2, 1}].state = state; }
 	static void squadArea(BotManager& m, int area) { m.m_squads[{2, 1}].area = area; }
 	static auto& bot(BotManager& manager, int id) { return manager.m_bots[id]; }
@@ -531,6 +540,56 @@ TEST(Bots_GoalRecoveryManagerIntegration)
 	farBot.followId = 1000;
 	game::BotManagerTestAccess::drive(tooFar, self);
 	CHECK(!farBot.vehicleApproach && farBot.rejectedVehiclePoints.count(1) == 1);
+}
+
+// --telemetry: a stuck flag raised and cleared between two looks shows too, and
+// what cleared it isn't always a way out.
+TEST(Bots_TelemetryKeepsEveryStuckFlag)
+{
+	TelemetryFile file;
+	telemetry::Settings settings;
+	std::string error;
+	CHECK(telemetry::parseCategories("ai.navigation,ai.combat", settings, error));
+	telemetry::Recorder out(settings);
+	Field field;
+	game::BotManager bots(*field.world, game::BotSettings {});
+	const int id = field.soldier(2, true, -30, 0);
+	CHECK(out.open(file.path.string(), {}, field.world->ticks()));
+	field.world->setTelemetry(&out);
+	game::GameWorld::PlayerInfo self;
+	CHECK(field.world->playerInfo(id, self));
+	const auto look = [&] { game::BotManagerTestAccess::record(bots, {self}); };
+	const auto mesh = goalTestMesh({{-40, -10, 0, 10}});
+	auto& bot = game::BotManagerTestAccess::bot(bots, id);
+	ai::FollowerSettings driver;
+	driver.soldier = false;
+	driver.options.vehicle = true;
+	const auto wedge = [&](float at) {
+		bot.follower.progress({-30, 0, 0}, 1, at);
+		bot.follower.progress({-29, 0, 0}, 1, at + 21);
+	};
+	bot.follower.request(mesh, {-30, 0, 0}, {-5, 0, 0}, driver, 0);
+	look();
+	wedge(0);
+	CHECK(bot.follower.stuck());
+	bot.follower.request(mesh, {-29, 0, 0}, {-15, 0, 5}, driver, 21); // another goal, before the next look
+	CHECK(!bot.follower.stuck());
+	bot.target = 7;
+	look();
+	wedge(30);
+	look();
+	self.alive = false; // and dead before it got out
+	bot = {};
+	look();
+	look();
+	CHECK(out.finish(field.world->ticks(), "time"));
+	CHECK(file.with({"\"e\":\"stuck\""}).size() == 2);
+	CHECK(file.with({"\"e\":\"freed\""}).size() == 2);
+	CHECK(file.with({"\"e\":\"freed\"", "\"why\":\"move_over\""}).size() == 1);
+	CHECK(file.with({"\"e\":\"freed\"", "\"why\":\"dead\""}).size() == 1);
+	CHECK(file.with({"\"e\":\"route\"", "\"route\":\"found\""}).size() == 2);
+	CHECK(file.with({"\"e\":\"target\"", "\"target\":7,"}).size() == 1);
+	CHECK(file.with({"\"e\":\"target\"", "\"target\":null,", "\"why\":\"dead\""}).size() == 1);
 }
 
 TEST(Bots_EnhancedStuckDriverGetsOut)

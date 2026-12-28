@@ -374,6 +374,9 @@ bool GameWorld::openParachute(Player& player)
 	body->occupants.assign(1, player.id);
 	player.vehicle = made->id();
 	player.seat = 0;
+	if (recording(telemetry::Category::Vehicle)) {
+		recordSeat("enter", player, made->id(), 0, -1, nullptr);
+	}
 	player.kitGeometry = -1;
 	player.seatBodyYaw = player.seatTwist = 0;
 	player.lastLookPitch = player.input.aimPitch;
@@ -478,6 +481,7 @@ void GameWorld::leaveParachute(Player& player, Parachute& chute, bool landed)
 	if (player.vehicle != chute.object) {
 		return;
 	}
+	recordLeave(player, landed ? "landed" : "exit");
 	player.vehicle = 0;
 	player.seat = -1;
 	player.kitGeometry = -1;

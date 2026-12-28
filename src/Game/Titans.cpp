@@ -1553,7 +1553,7 @@ void GameWorld::stepTitans(float seconds)
 			const TitanPart& parent = titan.parts[static_cast<size_t>(std::max(part.parent, 0))];
 			if ((part.destroyOnRootLevel >= 0 && titanPercent(titan.parts[0]) <= part.destroyOnRootLevel)
 				|| (part.destroyOnParentLevel >= 0 && titanPercent(parent) <= part.destroyOnParentLevel)) {
-				titanDamage(part.id, part.hitPoints, -1, true);
+				titanDamage(part.id, part.hitPoints, -1, true, false, {"parent_wrecked"});
 				continue;
 			}
 			if (part.criticalDamage > 0 && part.hpLostWhileCritical > 0 && part.hitPoints < part.criticalDamage) {
@@ -1561,7 +1561,7 @@ void GameWorld::stepTitans(float seconds)
 				if (part.criticalTime >= 1.0f) {
 					const float loss = part.hpLostWhileCritical * part.criticalTime;
 					part.criticalTime = 0;
-					titanDamage(part.id, loss, -1, true);
+					titanDamage(part.id, loss, -1, true, false, {"fire"});
 				}
 			} else {
 				part.criticalTime = 0;
@@ -1947,7 +1947,8 @@ void GameWorld::setRemoteTitanHitPoints(uint32_t object, float hitPoints)
 // its hit points the core loses of its own). The Python component's
 // onDamageEvent (VehicleDamage) is raised with the damage before the
 // armour takes it, as gpm_ti.py subtracts it from getDamage.
-bool GameWorld::titanDamage(uint32_t id, float amount, int attacker, bool fromChild, bool drain)
+bool GameWorld::titanDamage(uint32_t id, float amount, int attacker, bool fromChild, bool drain,
+	const telemetry::DamageCause& cause)
 {
 	Titan* titan = nullptr;
 	int index = 0;
@@ -2011,6 +2012,10 @@ bool GameWorld::titanDamage(uint32_t id, float amount, int attacker, bool fromCh
 		}
 	}
 	const uint32_t serial = titan->serial;
+	if (recording(telemetry::Category::Damage)) {
+		recordHit(titan->object, index == 0 ? nullptr : part.t, before,
+			std::clamp(before - amount, -part.wreckHitPoints, part.maxHitPoints), attacker, cause); // as the setter keeps it
+	}
 	setTitanPartHitPoints(*titan, index, before - amount, attacker);
 	// The scripts may have changed the world: find the Titan again.
 	if (!titanPart(id, titan, index) || titan->serial != serial) {
@@ -2024,10 +2029,10 @@ bool GameWorld::titanDamage(uint32_t id, float amount, int attacker, bool fromCh
 	const uint32_t parentId = parent.id;
 	const float parentMax = parent.maxHitPoints, parentLeft = parent.hitPoints;
 	if (after.state == 1 && stateBefore == 0 && after.parentDamageWreck > 0) {
-		titanDamage(parentId, after.parentDamageWreck * 0.01f * parentMax, attacker, true);
+		titanDamage(parentId, after.parentDamageWreck * 0.01f * parentMax, attacker, true, false, {"part_wrecked"});
 	}
 	if ((after.state == 0 || stateBefore == 0) && after.parentDamageAlive > 0 && before > 0) {
-		titanDamage(parentId, after.parentDamageAlive / before * amount * parentLeft, attacker, true);
+		titanDamage(parentId, after.parentDamageAlive / before * amount * parentLeft, attacker, true, false, {"part_damaged"});
 	}
 	return true;
 }
@@ -2154,7 +2159,7 @@ void GameWorld::stepTitanWreck(Titan& titan, float seconds)
 			// 1). In gpm_ti it is 1x with bots, so the core explosion (-38 %) comes
 			// after ~38 s, past the 25 s sgl_endGame delay.
 			const float perTick = root.wreckHitPoints / (titan.stayAsWreck * 30.0f) * (wreckDrainsFast() ? 3.0f : 1.0f);
-			titanDamage(titan.object, perTick * seconds * 30.0f, -1, true, true);
+			titanDamage(titan.object, perTick * seconds * 30.0f, -1, true, true, {"wreck"});
 		}
 	}
 	if (titan.removeFrom >= 0 && m_time >= titan.removeFrom + titan.afterDestroyed) {
@@ -2792,6 +2797,9 @@ bool GameWorld::startPod(Player& player, const std::string& projectile, const ph
 	} else {
 		player.vehicle = pod->id();
 		player.seat = 0;
+		if (recording(telemetry::Category::Vehicle)) {
+			recordSeat("enter", player, pod->id(), 0, -1, nullptr);
+		}
 	}
 	soldier->setHidden(true);
 	player.body.position = from + physics::Vec3 {0, 1, 0};
@@ -2834,6 +2842,7 @@ bool GameWorld::launchPod(int id, bool exitKey, bool checkRoom)
 			body->occupants[player->seat] = -1;
 			raise("ExitVehicle", {ScriptValue::player(player->id), ScriptValue::object(carrier)});
 			player->body.yawDegrees = std::atan2(direction.x, direction.z) * 57.29578f;
+			recordLeave(*player, "pod_launched");
 			player->vehicle = 0;
 			player->seat = -1;
 			player->seatAnimation.reset();
@@ -3034,6 +3043,7 @@ bool GameWorld::launchPod(int id, bool exitKey, bool checkRoom)
 	// camera looked, else the vehicle's way.
 	player->body.yawDegrees = body->body.rotation.yawPitchRoll().x
 		+ (seat.maintainCameraOnExitToOther || seat.maintainCameraOnExit ? gunYaw : 0.0f);
+	recordLeave(*player, "pod_launched");
 	player->vehicle = 0;
 	player->seat = -1;
 	player->seatAnimation.reset();
@@ -3188,6 +3198,7 @@ void GameWorld::stepPods(float seconds)
 		}
 		if (done) {
 			if (player && player->vehicle == pod.object) {
+				recordLeave(*player, "pod_over");
 				player->vehicle = 0;
 				player->seat = -1;
 				if (soldier) {
@@ -3600,7 +3611,7 @@ void GameWorld::stepTitanHullKills()
 	const Body* vehicle = player.vehicle ? findBody(player.vehicle) : nullptr;
 	const physics::Vec3 at = vehicle ? vehicle->body.position : player.body.position;
 	if (insideTitanHull(*enemy, at)) {
-		loseHitPoints(player.object, 1e10f, -1);
+		loseHitPoints(player.object, 1e10f, -1, {"titan_hull"});
 	}
 }
 

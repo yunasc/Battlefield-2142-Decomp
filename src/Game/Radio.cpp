@@ -415,7 +415,7 @@ void GameWorld::stepCombatAreas(float seconds)
 			category = vehicle && vehicle->objectTemplate() ? vehicleCategory(*vehicle->objectTemplate()) : 4;
 		}
 		if (player.outsideTime > areas.timerFor(category, !player.vehicle) && player.object) {
-			loseHitPoints(player.object, areas.damage, -1);
+			loseHitPoints(player.object, areas.damage, -1, {"combat_area"});
 		}
 	}
 	// Abandoned vehicles that destroyWhenOutsideCombatArea (0x004bed00):
@@ -462,7 +462,7 @@ void GameWorld::stepCombatAreas(float seconds)
 		}
 	}
 	for (const auto& [object, amount] : losses) {
-		loseHitPoints(object, amount, -1);
+		loseHitPoints(object, amount, -1, {"combat_area"});
 	}
 }
 

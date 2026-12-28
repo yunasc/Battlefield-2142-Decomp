@@ -990,6 +990,9 @@ void GameWorld::tick(float seconds)
 				if (!titanByObject(id)) registerMobileSpawnGroupsForObject(id);
 				registerSilo(*m_objects.find(id));
 				registerSeatControllers(*m_objects.find(id));
+				if (recording(telemetry::Category::Spawn)) {
+					recordVehicleSpawn(*created, *spawner);
+				}
 			}
 		}
 		holdSpawned(*spawner);
@@ -1077,6 +1080,9 @@ void GameWorld::tick(float seconds)
 		b.reported = true;
 	}
 	updateSpawnGroups();
+	if (recording(telemetry::Category::Vehicle)) {
+		recordVehicles();
+	}
 }
 
 void GameWorld::weaponEffectEvent(int id, int effect)
@@ -1194,10 +1200,14 @@ void GameWorld::setHitPoints(uint32_t object, float value)
 		setTitanPartHitPoints(*titan, part, value, -1); // the scripts' setDamage
 		return;
 	}
-	if (hitPoints(object) < 0) {
+	const float before = hitPoints(object);
+	if (before < 0) {
 		return;
 	}
 	m_hitPoints[object] = value;
+	if (value < before && recording(telemetry::Category::Damage)) {
+		recordHit(object, nullptr, before, value, -1, {"script"});
+	}
 	if (value <= 0 && isCommanderAsset(object)) {
 		m_hitPoints[object] = 0; // a wreck until repaired (armor.canBeDestroyed 0)
 		return;
@@ -1258,7 +1268,7 @@ FireArmSettings GameWorld::withExtraAmmo(const Player& player, const world::Obje
 }
 
 void GameWorld::damage(uint32_t object, float amount, uint32_t projectileMaterial, uint32_t surfaceMaterial,
-	int attacker, bool splash, const physics::Vec3* source)
+	int attacker, bool splash, const physics::Vec3* source, const telemetry::DamageCause& cause)
 {
 	float mod = m_materials ? m_materials->damageMod(projectileMaterial, surfaceMaterial) : 1.0f;
 	// Friendly fire (0x005b7290): an attacker on a team hitting what its
@@ -1347,7 +1357,7 @@ void GameWorld::damage(uint32_t object, float amount, uint32_t projectileMateria
 			++victim->hitDirectionHits;
 		}
 	}
-	loseHitPoints(object, amount * mod, attacker);
+	loseHitPoints(object, amount * mod, attacker, cause);
 }
 
 void GameWorld::showHitIndicator(int id)
@@ -1377,15 +1387,15 @@ bool GameWorld::takeHitIndicator(int id)
 	return player && std::exchange(player->hitIndicatorFlag, false);
 }
 
-void GameWorld::loseHitPoints(uint32_t object, float amount, int attacker)
+void GameWorld::loseHitPoints(uint32_t object, float amount, int attacker, const telemetry::DamageCause& cause)
 {
 	if (m_noteDamage && amount > 0 && m_damageNotes.size() < 1024) {
 		m_damageNotes.push_back({object, attacker, amount});
 	}
-	if (titanDamage(object, amount, attacker)) {
+	if (titanDamage(object, amount, attacker, false, false, cause)) {
 		return; // a Titan's armour (0x004c0e40's Titan rules)
 	}
-	if (shieldCellDamage(object, amount, attacker)) {
+	if (shieldCellDamage(object, amount, attacker, cause)) {
 		return; // a heavy IFV's shield cell (SeatBehaviours.cpp)
 	}
 	const float left = hitPoints(object);
@@ -1394,6 +1404,9 @@ void GameWorld::loseHitPoints(uint32_t object, float amount, int attacker)
 	}
 	const float now = left - amount;
 	m_hitPoints[object] = now;
+	if (recording(telemetry::Category::Damage)) {
+		recordHit(object, nullptr, left, now, attacker, cause); // before what the hit brings about
+	}
 	// The armour's damage lists and the team damage test (TeamDamage.cpp:
 	// 0x006557a0, then 0x004c0e40's tail).
 	if (attacker >= 0 && amount > 0) {
@@ -1560,7 +1573,7 @@ void GameWorld::stepAbandoned()
 		a.nextCheck = m_time + 0.5;
 		a.left -= 0.5f;
 		if (a.left <= 0) {
-			loseHitPoints(object->id(), spawnerTemplate ? 0.5f * 50.0f : 0.5f, -1);
+			loseHitPoints(object->id(), spawnerTemplate ? 0.5f * 50.0f : 0.5f, -1, {"abandoned"});
 		}
 	}
 }
@@ -1725,6 +1738,9 @@ void GameWorld::destroyVehicle(Body& body, int attacker)
 	}
 	const world::ObjectTemplate& t = *object->objectTemplate();
 	object->setDestroyed(true);
+	if (recording(telemetry::Category::Vehicle)) {
+		recordWreck(body, attacker);
+	}
 	// The wreck (0x00652380): it stands timeToStayAsWreck (20 by default,
 	// the template's +0x158) while its armour drains to -wreckHitPoints by
 	// wreckHitPoints / (timeToStayAsWreck x 30) a tick, three times that
@@ -2315,7 +2331,7 @@ void GameWorld::stepVehicleDamage(float seconds)
 		if (body.criticalTime >= 1) {
 			const float rate = number(t, "armor.hpLostWhileCriticalDamage", 0);
 			if (left <= number(t, "armor.criticalDamage", 0) && rate != 0) {
-				loseHitPoints(body.object, rate * body.criticalTime, -1);
+				loseHitPoints(body.object, rate * body.criticalTime, -1, {"fire"});
 			}
 			body.criticalTime = 0;
 		}
@@ -2334,7 +2350,7 @@ void GameWorld::stepVehicleDamage(float seconds)
 				} else if (body.uprightLastTest) {
 					body.uprightLastTest = false;
 				} else {
-					loseHitPoints(body.object, lost, -1);
+					loseHitPoints(body.object, lost, -1, {"rollover"});
 				}
 			}
 		}
@@ -2364,7 +2380,7 @@ void GameWorld::stepVehicleDamage(float seconds)
 			if (timer <= 0) {
 				timer = 1;
 				if (const float lost = number(t, amount, 0); lost > 0 && alive()) {
-					loseHitPoints(body.object, lost, -1);
+					loseHitPoints(body.object, lost, -1, {"water"});
 				}
 			}
 		};
@@ -3655,7 +3671,8 @@ void GameWorld::explode(const physics::Vec3& at, const ProjectileSettings& setti
 			continue;
 		}
 		// shortcut: the blast's centre stands for retail's queued point (0x005a9090), close enough for the arrow.
-		damage(hit.object, hit.amount, static_cast<uint32_t>(settings.explosionMaterial), material, attacker, true, &at);
+		damage(hit.object, hit.amount, static_cast<uint32_t>(settings.explosionMaterial), material, attacker, true, &at,
+			{"blast", settings.name, settings.name.empty() ? std::string_view() : std::string_view(m_damageWeapon), exclude});
 	}
 }
 
@@ -5305,7 +5322,7 @@ void GameWorld::stepProjectiles(float seconds)
 			int part = 0;
 			if (!titanPart(hitObject, struck, part)) {
 				if (!p.visual) {
-					loseHitPoints(hitObject, 3e10f, -1);
+					loseHitPoints(hitObject, 3e10f, -1, {"projectile", p.settings->name, p.weaponName});
 				}
 				continue;
 			}
@@ -5396,7 +5413,8 @@ void GameWorld::stepProjectiles(float seconds)
 						victim->armourHitModifier = p.settings->hitImpactModifier;
 						victim->armourHitTick = m_ticks;
 					}
-					damage(hitObject, amount, ownMaterial, hit.material, p.player, false, &p.origin); // +0x1fc, the launch point
+					damage(hitObject, amount, ownMaterial, hit.material, p.player, false, &p.origin, // +0x1fc, the launch point
+						{"projectile", p.settings->name, p.weaponName});
 					if (victim) {
 						playHitReaction(*victim, hitNode, p.velocity);
 					}
@@ -5826,6 +5844,9 @@ int GameWorld::addPlayer(const std::string& name, int team, bool ai)
 	if (m_addingLocal) {
 		m_player = m_players[slot].get(); // the scripts' PlayerConnect sees the local player as such
 	}
+	if (recording(telemetry::Category::Spawn)) {
+		recordPlayer("join", *m_players[slot]);
+	}
 	raise("PlayerConnect", {ScriptValue::player(static_cast<int>(slot))});
 	return static_cast<int>(slot);
 }
@@ -5858,6 +5879,9 @@ bool GameWorld::removePlayer(int id)
 	raise("PlayerDisconnect", {ScriptValue::player(id)});
 	m_fieldUnlocks.erase(id);
 	keepProjectilesOf(id);
+	if (recording(telemetry::Category::Spawn)) {
+		recordPlayer("left", *player);
+	}
 	// What lingers of it is left to the round (the corpse has its own
 	// countdown); the player itself goes.
 	player->present = false;
@@ -8864,6 +8888,9 @@ world::Object* GameWorld::spawnSoldier(Player& player)
 	if (player.kitObject) {
 		player.battery = 0;
 	}
+	if (recording(telemetry::Category::Spawn)) {
+		recordSoldierSpawn(player, *created, squadEnterVehicle);
+	}
 	if (squadEnterVehicle) {
 		// The free seat was selected before creating the soldier. Seat it before
 		// any PickupKit / PlayerSpawn callback can occupy the vehicle or force a
@@ -9421,6 +9448,9 @@ void GameWorld::kill(Player& victim, Player* attacker, uint32_t weapon)
 	if (attacker == &victim) {
 		attacker = nullptr;
 	}
+	if (recording(telemetry::Category::Damage)) {
+		recordDeath(victim, attacker);
+	}
 	++victim.deaths;
 	victim.diedAt = m_time;
 	victim.killer = attacker ? attacker->id : -1;
@@ -9557,6 +9587,7 @@ void GameWorld::kill(Player& victim, Player* attacker, uint32_t weapon)
 	victim.alive = false;
 	victim.spawnRequested = false;
 	victim.aiAbilityTarget = 0; // revived, its AI names the target again (a new life starts from Player(): spawnSoldier)
+	recordLeave(victim, "killed");
 	victim.vehicle = 0;
 	victim.seat = -1;
 	// The wait (0x004bb220: player slot 0x108 x sv.spawnTime x 30 ticks):
@@ -12489,6 +12520,7 @@ void GameWorld::stepSoldier(Player& player, float seconds)
 		}
 		Body* body = findBody(player.vehicle);
 		if (!body || !m_objects.find(body->object)) { // its object gone: the body goes in stepPhysicsMove
+			recordLeave(player, "vehicle_gone");
 			player.vehicle = 0;
 			object->setHidden(false);
 		} else if (findParachute(player.vehicle)) {
@@ -12741,7 +12773,7 @@ void GameWorld::stepSoldier(Player& player, float seconds)
 		if (Body* crusher = attacker ? findBody(attacker) : nullptr; crusher && !crusher->occupants.empty()) {
 			credit = crusher->occupants[0];
 		}
-		loseHitPoints(self->object, physics::soldier::kCrushDamage, credit);
+		loseHitPoints(self->object, physics::soldier::kCrushDamage, credit, {"crushed", {}, {}, attacker});
 	};
 	// A launcher's projectile keeps ignoring it while they touch
 	// (0x006b8de0 again: the tick + 2); soldiers push a small projectile
@@ -13248,6 +13280,9 @@ void GameWorld::stepSoldierWeapon(Player& player, float seconds)
 		}
 		player.fired = true;
 		++player.roundsFired;
+		if (recording(telemetry::Category::AiCombat)) {
+			recordShot(player, inHand ? inHand->name() : player.weaponTemplate, gadget);
+		}
 	}
 }
 
@@ -15206,6 +15241,10 @@ void GameWorld::seatPlayer(Player& player, Body& body, int seat)
 	if (player.vehicle == 0) {
 		player.kitGeometry = -1; // out of any seat since (the exit's reset)
 	}
+	if (recording(telemetry::Category::Vehicle)) {
+		const bool moves = player.vehicle == body.object;
+		recordSeat(moves ? "seat" : "enter", player, body.object, seat, moves ? player.seat : -1, nullptr);
+	}
 	player.vehicle = body.object;
 	player.seat = seat;
 	player.seatedAt = m_time;
@@ -15368,6 +15407,7 @@ void GameWorld::enterOrLeaveVehicle(Player& player, world::Object& soldier)
 		// The soldier keeps the vehicle's velocity times the seat's
 		// exitSpeedMod (0x004bb570: PlayerControlObject +0x40c, 1).
 		const physics::Vec3 exitVelocity = body && leaving ? body->body.velocity * leaving->exitSpeedMod : physics::Vec3 {};
+		recordLeave(player, "exit");
 		player.vehicle = 0;
 		player.seat = -1;
 		player.kitGeometry = -1; // the soldier's exit (0x00587540 -> 0x0056cf50 with -1)
@@ -16290,6 +16330,9 @@ void GameWorld::fireSeatWeapon(Player& player, Body& body, const SeatLayout& sea
 	}
 	++player.roundsFired;
 	++player.gunShots;
+	if (recording(telemetry::Category::AiCombat)) {
+		recordShot(player, w.weapon, false);
+	}
 	if (arm.weapon->fireSoundThisTick()) {
 		if (WeaponSoundEvent* e = weaponSound(WeaponSoundEvent::Fire, player, body.object, w.weapon, firstOrigin,
 				arm.weapon->fireMode())) {

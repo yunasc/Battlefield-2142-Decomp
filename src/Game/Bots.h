@@ -2134,6 +2134,21 @@ private:
 	std::vector<size_t> m_aircraft; // m_vehicles' piloted aircraft (avoidAircraft), made at m_aircraftAt
 	float m_aircraftAt = -1;
 	std::map<int, Bot> m_bots;
+	// The telemetry (BotsTelemetry.cpp): each bot as last written, at the end of update().
+	struct RecordedBot {
+		uint64_t created = 0; // the player's: its number is given again
+		int team = 0;
+		uint32_t object = 0;
+		std::string type;
+		ai::PathFollower::Counts counts;
+		bool stuck = false;
+		std::string route = "none";
+		ai::Vec3 goal;
+		int target = -1;
+		telemetry::Subject subject(int id) const { return {id, object, team, type}; }
+	};
+	std::map<int, RecordedBot> m_recordedBots;
+	void recordBots();
 	// enhanced.botThreat: each player's kills of the last 60 s (their times) and its kill count at the last
 	// update; threat() weighs a target by them.
 	std::map<int, std::vector<float>> m_killTimes;

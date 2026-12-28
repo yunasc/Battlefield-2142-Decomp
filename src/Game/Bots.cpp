@@ -1907,6 +1907,16 @@ const ai::NavMesh* BotManager::traceMesh() const
 
 void BotManager::update(float seconds)
 {
+	// Last of all, whichever way it returns.
+	struct Record {
+		BotManager& bots;
+		~Record()
+		{
+			if (bots.m_world.recorder()) {
+				bots.recordBots();
+			}
+		}
+	} record {*this};
 	m_time += seconds;
 	m_groundSearchesLeft = kGroundSearchesPerTick;
 	++m_tick;

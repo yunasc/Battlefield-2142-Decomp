@@ -315,11 +315,20 @@ void smoothWaypoints(std::vector<Waypoint>& waypoints, const Vec3& bot, float ra
 	}
 }
 
+void PathFollower::clearStuck(Freed by)
+{
+	if (m_stuck) {
+		++m_counts.freed;
+		m_counts.freedBy = by;
+	}
+	m_stuck = false;
+}
+
 void PathFollower::reset()
 {
 	m_planned = false;
 	m_failed = false;
-	m_stuck = false;
+	clearStuck(Freed::Reset);
 	m_lost = false;
 	m_search = Search::None;
 	m_reroute = false;
@@ -336,7 +345,8 @@ void PathFollower::restartClocks(float now)
 	m_lastInput = 0;
 	m_progressAt = {};
 	if (m_stuck) {
-		m_stuck = m_failed = false;
+		clearStuck(Freed::NewGoal);
+		m_failed = false;
 	}
 }
 
@@ -403,9 +413,10 @@ void PathFollower::request(const NavMesh& mesh, const Vec3& from, const Vec3& to
 void PathFollower::plan(const NavMesh& mesh, const MapSpot& spot, float now, const Vec3& position)
 {
 	const Vec3& from = spot.point;
+	++m_counts.plans;
 	m_planned = true;
 	m_failed = false;
-	m_stuck = false;
+	clearStuck(Freed::Replanned);
 	m_lost = false;
 	m_search = Search::None;
 	m_reroute = false;
@@ -528,7 +539,7 @@ bool PathFollower::planSegment(const NavMesh& mesh, const Vec3& position, float 
 	}
 	if (fromPolygon < 0 || toPolygon < 0) {
 		m_failed = true;
-		m_stuck = false;
+		clearStuck(Freed::NoPath);
 		return false;
 	}
 	// The whole mesh (see above). A failed search fails the move (the
@@ -537,10 +548,11 @@ bool PathFollower::planSegment(const NavMesh& mesh, const Vec3& position, float 
 		static_cast<uint32_t>(toPolygon), to, m_settings.options);
 	if (steps.empty()) {
 		m_failed = true;
-		m_stuck = false; // no path: not the progress test's to clear
+		clearStuck(Freed::NoPath); // no path: not the progress test's to clear
 		return false;
 	}
-	m_stuck = m_failed = false; // a segment found clears the flag (0x1009664c)
+	clearStuck(Freed::Replanned); // a segment found clears the flag (0x1009664c)
+	m_failed = false;
 	std::vector<Waypoint> segment = pathWaypoints(mesh, steps, to);
 	segment.pop_back(); // the segment's end point: the goal only on the last
 	Waypoint first;
@@ -723,7 +735,8 @@ bool PathFollower::reached(const Vec3& position, float now)
 void PathFollower::lose()
 {
 	m_planned = false;
-	m_failed = m_stuck = false;
+	clearStuck(Freed::Lost);
+	m_failed = false;
 	m_lost = true;
 	m_blocked = false;
 	m_waypoints.clear();
@@ -911,15 +924,16 @@ void PathFollower::progress(const Vec3& position, float input, float now)
 		return;
 	}
 	m_inputLevel = input;
-	const auto going = [&] { // the clock from now; a vehicle's flag down (0x10092dc6)
+	const auto going = [&](Freed by) { // the clock from now; a vehicle's flag down (0x10092dc6)
 		m_lastProgress = now;
 		if (m_stuck) {
-			m_stuck = m_failed = false;
+			clearStuck(by);
+			m_failed = false;
 		}
 	};
 	if (input <= 0.1f) {
 		if (now - m_lastInput > (m_settings.soldier ? 0.1f : 0.5f)) {
-			going(); // not trying to move: not stuck
+			going(Freed::NoInput); // not trying to move: not stuck
 			return;
 		}
 	} else {
@@ -928,7 +942,7 @@ void PathFollower::progress(const Vec3& position, float input, float now)
 	const float r = m_settings.soldier ? 2.0f : 4.0f;
 	if (distance2XZ(position, m_progressAt) + (position.y - m_progressAt.y) * (position.y - m_progressAt.y) > r * r) {
 		m_progressAt = position;
-		going();
+		going(Freed::Moved);
 		return;
 	}
 	if (m_settings.soldier && now - m_lastProgress > 0.5f && now - m_jumpAt > 2.0f) {
@@ -940,6 +954,9 @@ void PathFollower::progress(const Vec3& position, float input, float now)
 		m_sample = position;
 	}
 	if (now - m_lastProgress >= (m_settings.soldier ? 10.0f : 20.0f)) {
+		if (!m_stuck) {
+			++m_counts.stuck;
+		}
 		m_failed = true;
 		m_stuck = true;
 	}

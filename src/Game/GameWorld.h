@@ -33,6 +33,7 @@
 #include "Random.h"
 #include "ScriptGame.h"
 #include "SoldierControl.h"
+#include "Telemetry.h"
 #include "Vehicle.h"
 #include "Weapons.h"
 #include "World/WorldMath.h"
@@ -3012,6 +3013,10 @@ public:
 	// above 60 % it may move (0x005aca70's +0x35).
 	void setRemoteTitanHitPoints(uint32_t object, float hitPoints);
 	uint32_t ticks() const { return m_ticks; } // the engine's tick count (0x00666090)
+	// What the round does is written there from now on (Telemetry.h; null: nowhere).
+	// It must outlive the world or be taken away again. Only for a local round.
+	void setTelemetry(telemetry::Recorder* recorder) { m_telemetry = recorder; }
+	telemetry::Recorder* recorder() const { return m_telemetry; }
 	// The Titan's armoured parts (its tree's templates with armour below the
 	// root): consoles, the core and its doors, the guns, the forcefield.
 	struct TitanPartInfo {
@@ -4683,7 +4688,8 @@ private:
 	void hoverProjectile(Projectile& projectile, float seconds, float startVelocityY);
 	void damage(uint32_t object, float amount, uint32_t projectileMaterial, uint32_t surfaceMaterial,
 		int attacker = -1, bool splash = false, // the attacking player; an explosion's splash
-		const physics::Vec3* source = nullptr); // where the hit came from (the hit direction)
+		const physics::Vec3* source = nullptr, // where the hit came from (the hit direction)
+		const telemetry::DamageCause& cause = {});
 	std::string m_damageWeapon; // the weapon template of the round being stepped
 	std::vector<std::unique_ptr<Player>> m_players; // by id
 	std::map<int, SpawnGroupInfo> m_spawnGroups;
@@ -5263,6 +5269,33 @@ private:
 	double m_time = 0; // seconds since the round started
 	uint64_t m_playersMade = 0; // addPlayer's count (Player::created)
 	uint32_t m_ticks = 0; // the engine's tick count (0x00666090: DAT_00a7d1f8)
+	// The telemetry's hooks (GameWorldTelemetry.cpp), called only while recording.
+	telemetry::Recorder* m_telemetry = nullptr;
+	bool recording(telemetry::Category category) const { return m_telemetry && m_telemetry->on(category); }
+	struct RecordedVehicle {
+		std::string type;
+		int team = 0;
+		uint32_t seen = 0; // the tick
+	};
+	std::map<uint32_t, RecordedVehicle> m_recordedVehicles; // those there at the last tick
+	void recordVehicles();
+	void recordWreck(const Body& body, int attacker);
+	void recordVehicleSpawn(const world::Object& object, const ObjectSpawner& spawner);
+	void recordPlayer(const char* event, const Player& player); // join or left
+	void recordSoldierSpawn(const Player& player, const world::Object& soldier, uint32_t vehicle);
+	// `object`: what bears the armour; `part`: the armoured part of it, if it has its own.
+	void recordHit(uint32_t object, const world::ObjectTemplate* part, float before, float after, int attacker,
+		const telemetry::DamageCause& cause);
+	void recordDeath(const Player& victim, const Player* attacker);
+	// enter, seat (another one of the same vehicle, from `from`) or leave.
+	void recordSeat(const char* event, const Player& player, uint32_t vehicle, int seat, int from, const char* why);
+	void recordLeave(const Player& player, const char* why)
+	{
+		if (player.vehicle && recording(telemetry::Category::Vehicle)) {
+			recordSeat("leave", player, player.vehicle, player.seat, -1, why);
+		}
+	}
+	void recordShot(const Player& player, const std::string& weapon, bool gadget);
 	// The launchers of the objects thrown or set down (the projectile
 	// interface's +0x1c8, 0x005b48b0), by object; read when its body is made.
 	struct MeshLaunch {
@@ -5368,7 +5401,7 @@ private:
 	void holdSpawned(ObjectSpawner& spawner);
 	// Hit points lost without a material cell (the game logic's damage,
 	// 0x004c0e40, as the countdown and the impacts call it).
-	void loseHitPoints(uint32_t object, float amount, int attacker);
+	void loseHitPoints(uint32_t object, float amount, int attacker, const telemetry::DamageCause& cause = {});
 	const CommanderAsset* intactAsset(int team, CommanderAbility ability) const;
 	float commanderRecharge(int team, CommanderAbility ability) const;
 	void scanCommanderAssets();
@@ -5583,7 +5616,7 @@ private:
 	bool shieldCell(uint32_t id, Body*& body, Body::Cell*& cell);
 	bool shieldCell(uint32_t id, const Body*& body, const Body::Cell*& cell) const;
 	// A hit on a cell (loseHitPoints): its armour, the award, its destroy event.
-	bool shieldCellDamage(uint32_t id, float amount, int attacker);
+	bool shieldCellDamage(uint32_t id, float amount, int attacker, const telemetry::DamageCause& cause);
 	void buildShieldCells(Body& body);
 	// The cells' meshes into a projectile LOD (the root's state: a wreck's
 	// sub-geometry where the cell's mesh has one).
@@ -5630,7 +5663,8 @@ private:
 	// The game logic's damage (0x004c0e40) on a Titan's armour: true when
 	// `id` is a Titan or one of its parts (the damage handled).
 	// `drain`: the wreck's own (damage type -5), which a wrecked Titan takes.
-	bool titanDamage(uint32_t id, float amount, int attacker, bool fromChild = false, bool drain = false);
+	bool titanDamage(uint32_t id, float amount, int attacker, bool fromChild = false, bool drain = false,
+		const telemetry::DamageCause& cause = {});
 	void setTitanPartHitPoints(Titan& titan, int part, float value, int attacker);
 	void titanPartWrecked(Titan& titan, int part, int attacker);
 	void titanArmorEffects(Titan& titan, int part);

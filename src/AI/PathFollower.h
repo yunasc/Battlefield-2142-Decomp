@@ -233,6 +233,16 @@ public:
 	const std::vector<Waypoint>& waypoints() const { return m_waypoints; }
 	size_t current() const { return m_current; }
 
+	// What has happened to it since it was made, for the telemetry (nothing here
+	// reads it): a stuck flag raised and cleared within one tick shows too.
+	enum class Freed : uint8_t { None, Moved, NoInput, NewGoal, Replanned, NoPath, Lost, Reset };
+	struct Counts {
+		uint32_t plans = 0; // paths asked for
+		uint32_t stuck = 0, freed = 0;
+		Freed freedBy = Freed::None; // the last time
+	};
+	const Counts& counts() const { return m_counts; }
+
 private:
 	void plan(const NavMesh& mesh, const MapSpot& start, float now, const Vec3& position);
 	bool planSegment(const NavMesh& mesh, const Vec3& position, float now);
@@ -243,12 +253,14 @@ private:
 	bool nextSegment(const NavMesh& mesh, const Vec3& position, float now);
 	bool reached(const Vec3& position, float now);
 	void lose();
+	void clearStuck(Freed by);
 	int rayPolygons() const { return m_settings.soldier ? 8 : 30; }
 
 	FollowerSettings m_settings;
 	bool m_planned = false;
 	bool m_failed = false;  // +0xd8
 	bool m_stuck = false;   // m_failed by the progress test
+	Counts m_counts;
 	bool m_lost = false;    // +0xd9 cleared by a reroute without a way
 	// A vehicle's search: the cluster search wanted (+0x8c), a segment
 	// wanted (+0x50), or its search started (+0x38 at 0 or 1).

@@ -446,7 +446,7 @@ bool GameWorld::shieldCell(uint32_t id, const Body*& body, const Body::Cell*& ce
 // before this hit). The destroyed
 // cell raises its onDestroyEvent (56, VehicleShieldDestroyed) with the
 // attacker, whom scoringCommon.py scores when an enemy.
-bool GameWorld::shieldCellDamage(uint32_t id, float amount, int attacker)
+bool GameWorld::shieldCellDamage(uint32_t id, float amount, int attacker, const telemetry::DamageCause& cause)
 {
 	Body* body = nullptr;
 	Body::Cell* cell = nullptr;
@@ -459,6 +459,9 @@ bool GameWorld::shieldCellDamage(uint32_t id, float amount, int attacker)
 	const float before = cell->hitPoints;
 	// The hit points' setter (0x00655460) keeps them within -wreckHitPoints.
 	cell->hitPoints = std::max(cell->hitPoints - amount, -number(*cell->t, "armor.wreckHitPoints", 10));
+	if (recording(telemetry::Category::Damage)) {
+		recordHit(body->object, cell->t, before, cell->hitPoints, attacker, cause);
+	}
 	if (attacker >= 0) {
 		const uint32_t armour = id;
 		recordArmourDamage(armour, body->object, amount, attacker, cell->maxHitPoints);

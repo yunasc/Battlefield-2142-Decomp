@@ -8,7 +8,10 @@ add_library(Game STATIC
 	BotWorkers.cpp
 	BotsMines.cpp
 	BotsPilot.cpp
+	BotsTelemetry.cpp
 	GameWorld.cpp
+	GameWorldTelemetry.cpp
+	Telemetry.cpp
 	MeshCollision.cpp
 	Ladders.cpp
 	Props.cpp

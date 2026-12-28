@@ -14,6 +14,7 @@
 //               [--director] (with --bots N: a match of bots, a spectator camera cutting between them)
 //               [--director-mode interest|kills|kills-rotate] [--director-idle <seconds>] [--director-streak <seconds>]
 //               [--director-travel <seconds|off>]
+//               [--telemetry <categories>] [--telemetry-file <path>] [--telemetry-every <ticks>] [--telemetry-filter <conditions>]
 //               [--record-demo <name>] [--demo <file|name>] [--demo-stats <file>]
 //               [--log <file>] (everything printed, also in the file, each line with the time)
 //               [--director-first-person] [--follow-hud] [--demo-follow <player>] [--demo-first-person]
@@ -200,6 +201,10 @@ struct Options {
 	bool botsGiven = false;      // --bots given (a direct start from the menu takes it over the profile's)
 	int simulate = 0;            // --simulate N: run N seconds headless, then show the scores
 	uint32_t worldSeed = 0x759dc150; // GameWorld's own; BF2142_WORLD_SEED gives a local headless --simulate another
+	bool telemetryAsked = false; // --telemetry <categories>: write what bots and vehicles do (Game/Telemetry.h, docs/telemetry.md)
+	bool telemetryDetails = false; // one of the other three given
+	telemetry::Settings telemetrySettings; // --telemetry-every <ticks>, --telemetry-filter <conditions>
+	std::string telemetryFile;   // --telemetry-file <path>: a new file; by default telemetry-<time>.jsonl here
 	bool enhanced = false;       // --enhanced: start with enhanced.enabled 1 (Scene/EnhancedSettings.h)
 	std::string language = "English"; // --language: the registry's Language (0x00405360), strings.csv's column
 	bool servers = false;        // --servers: list the servers OpenSpy's master server knows
@@ -305,6 +310,27 @@ struct Options {
 	int maxPlayers = 64;
 };
 
+// The file of this round's --telemetry: the one asked for, then <name>-2.jsonl,
+// <name>-3.jsonl for the rounds after it.
+std::string telemetryPath(const std::string& asked)
+{
+	static std::string first;
+	static int rounds = 0;
+	if (++rounds == 1) {
+		first = asked;
+		if (first.empty()) {
+			char name[64];
+			const std::time_t now = std::time(nullptr);
+			std::strftime(name, sizeof name, "telemetry-%Y%m%d-%H%M%S.jsonl", std::localtime(&now));
+			first = name;
+		}
+		return first;
+	}
+	std::filesystem::path path(first);
+	path.replace_filename(path.stem().string() + "-" + std::to_string(rounds) + path.extension().string());
+	return path.string();
+}
+
 bool parseOptions(int argc, char** argv, Options& options)
 {
 	if (const char* dir = std::getenv("BF2142_GAME_DIR")) {
@@ -397,6 +423,32 @@ bool parseOptions(int argc, char** argv, Options& options)
 			options.view = options.screenshot.empty();
 		} else if (arg == "--console" && hasValue) {
 			options.console.push_back(argv[++i]);
+		} else if (arg == "--telemetry" && hasValue) {
+			std::string error;
+			if (!telemetry::parseCategories(argv[++i], options.telemetrySettings, error)) {
+				std::fprintf(stderr, "--telemetry: %s\n", error.c_str());
+				return false;
+			}
+			options.telemetryAsked = true;
+		} else if (arg == "--telemetry-file" && hasValue) {
+			options.telemetryFile = argv[++i];
+			options.telemetryDetails = true;
+		} else if (arg == "--telemetry-every" && hasValue) {
+			const std::string text = argv[++i];
+			const int ticks = !text.empty() && text.size() <= 4 && text.find_first_not_of("0123456789") == std::string::npos ? std::atoi(text.c_str()) : 0;
+			if (ticks < 1) {
+				std::fprintf(stderr, "--telemetry-every: ticks from 1 to 9999 (30 a second), not \"%s\"\n", text.c_str());
+				return false;
+			}
+			options.telemetrySettings.every = ticks;
+			options.telemetryDetails = true;
+		} else if (arg == "--telemetry-filter" && hasValue) {
+			std::string error;
+			if (!telemetry::parseFilter(argv[++i], options.telemetrySettings, error)) {
+				std::fprintf(stderr, "--telemetry-filter: %s\n", error.c_str());
+				return false;
+			}
+			options.telemetryDetails = true;
 		} else if (arg == "--enhanced") {
 			options.enhanced = true;
 		} else if (arg == "--offline") {
@@ -595,6 +647,15 @@ bool parseOptions(int argc, char** argv, Options& options)
 			return false;
 		}
 		options.worldSeed = *word;
+	}
+	if (options.telemetryDetails && !options.telemetryAsked) {
+		std::fprintf(stderr, "--telemetry-file, --telemetry-every and --telemetry-filter need --telemetry <categories>\n");
+		return false;
+	}
+	if (options.telemetryAsked && (options.host || options.hostServer || options.dedicated || !options.connect.empty() || !options.joinServer.empty()
+		|| !options.screenshot.empty() || !options.keys.empty() || (!options.view && options.simulate <= 0))) {
+		std::fprintf(stderr, "--telemetry: only for a game of our own, in a window or with --simulate\n");
+		return false;
 	}
 	// Every window has sound, not only --view's: --menu, --play, --connect and
 	// --demo open one too (run-windows.cmd passes no --view).
@@ -5455,6 +5516,7 @@ int runGame(Options& options, Session& session)
 		|| (options.dedicated && session.admin)) {
 		// Start the round: spawners take their control points' teams and
 		// put their vehicles out on the first tick.
+		std::optional<telemetry::Recorder> roundTelemetry; // --telemetry; outlives the round
 		game::GameWorld round(templates, objects, options.worldSeed);
 		const uint32_t spawnSeed = game::botRandomSeed(options.simulate <= 0);
 		round.setSpawnSeed(spawnSeed);
@@ -10288,6 +10350,27 @@ int runGame(Options& options, Session& session)
 			};
 			showMenu = false;
 		};
+		if (options.telemetryAsked && !hosted && !session.client) {
+			// From before the first tick, in which the vehicles spawn.
+			telemetry::Conditions conditions;
+			conditions.level = options.level;
+			conditions.mode = options.gameMode;
+			conditions.size = options.mapSize;
+			conditions.enhanced = enhancedSettings.enabled;
+			conditions.worldSeed = options.worldSeed;
+			conditions.aiSeed = aiSeed;
+			conditions.spawnSeed = spawnSeed;
+			const std::string path = telemetryPath(options.telemetryFile);
+			if (!telemetry::openForRound(roundTelemetry, options.telemetrySettings, options.view, path, conditions, round.ticks())) {
+				return 1;
+			}
+			if (roundTelemetry) {
+				std::printf("telemetry: %s\n", path.c_str());
+				round.setTelemetry(&*roundTelemetry);
+			}
+		} else if (options.telemetryAsked) {
+			std::fprintf(stderr, "telemetry: not for a game on a server, this round has none\n");
+		}
 		// --spawn: the objects to look at (or shoot at: placed before the
 		// player's --actions, and settled with the round's own).
 		std::vector<uint32_t> spawnedIds;
@@ -11059,6 +11142,13 @@ int runGame(Options& options, Session& session)
 		// A headless round of our own says what it ran with and how it ended (SimulationReport.h).
 		const bool simulationReport = options.simulate > 0 && !hosted && !session.client && !options.view
 			&& options.screenshot.empty() && options.keys.empty();
+		if (roundTelemetry) {
+			for (const game::GameWorld::ControlPointInfo& point : round.controlPointList()) {
+				roundTelemetry->note("control_point", round.ticks()).id("point", point.id).integer("team", point.team)
+					.real("x", point.position.x).real("y", point.position.y).real("z", point.position.z).real("radius", point.radius);
+			}
+			roundTelemetry->note("start", round.ticks()); // everyone has joined; --simulate's ticks count from here
+		}
 		simreport::End simulated;
 		const auto simulationStart = std::chrono::steady_clock::now();
 		if (simulationReport) {
@@ -11299,6 +11389,9 @@ int runGame(Options& options, Session& session)
 				}
 			}
 			if (session.nextMap || (!options.view && options.screenshot.empty() && options.keys.empty())) {
+				if (roundTelemetry) {
+					roundTelemetry->finish(round.ticks(), session.nextMap ? "next_map" : "time");
+				}
 				if (simulationReport) {
 					simulated.requestedTicks = options.simulate * 30L;
 					simulated.nextMap = session.nextMap;
@@ -11307,7 +11400,7 @@ int runGame(Options& options, Session& session)
 					simulated.fingerprint = round.stateFingerprint();
 					simreport::print(simreport::endLine(simulated));
 				}
-				return 0;
+				return roundTelemetry && roundTelemetry->failed() ? 1 : 0;
 			}
 		}
 #if BF2142_HAS_RENDERER
@@ -13524,7 +13617,11 @@ int runGame(Options& options, Session& session)
 				}
 			}
 		}
-		return session.window ? runViewer(sources, viewer, session.window.get()) : 1;
+		const int closed = session.window ? runViewer(sources, viewer, session.window.get()) : 1;
+		if (roundTelemetry) {
+			roundTelemetry->finish(round.ticks(), session.nextMap ? "next_map" : "closed");
+		}
+		return closed;
 #else
 		std::fprintf(stderr, "built without the renderer (SDL3 not found)\n");
 		return 1;

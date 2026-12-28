@@ -973,7 +973,7 @@ bool GameWorld::meshPair(MeshActor& a, MeshActor& b, float seconds, bool trunkOn
 			physics::SphereContact hit;
 			if (b.mesh->segmentContact(a.body->lastPosition, a.position, b.rotation, b.position, hit)) {
 				if (!m_predicting) {
-					damage(a.body->object, 1e10f, 0x29a, 0x29a, -1);
+					damage(a.body->object, 1e10f, 0x29a, 0x29a, -1, false, nullptr, {"collision_object"});
 				}
 				return false;
 			}
@@ -1503,7 +1503,7 @@ void GameWorld::collisionEvent(uint32_t self, uint32_t other, const Vec3& veloci
 	if (otherMaterial == kKillMaterial
 		&& (sameName(t->typeName(), "PlayerControlObject") || sameName(t->typeName(), "Parachute"))) {
 		if (hitPoints(self) > 0) {
-			loseHitPoints(self, 1e10f, -1);
+			loseHitPoints(self, 1e10f, -1, {"kill_material"});
 		}
 		return;
 	}
@@ -1624,7 +1624,7 @@ void GameWorld::groundCollisionDamage(uint32_t victim, const Vec3& velocity, con
 	const float mod = m_materials ? m_materials->damageMod(groundMaterial, victimMaterial) : 1.0f;
 	const float amount = mod * (soldier ? speed - kSoldierTerrainSpeed : speed) * speed * angle;
 	if (amount >= 0.1f) { // 0x004c0e40's least
-		loseHitPoints(victim, amount, -1);
+		loseHitPoints(victim, amount, -1, {"collision_ground"});
 	}
 }
 
@@ -1681,7 +1681,7 @@ void GameWorld::objectCollisionDamage(uint32_t attacker, uint32_t victim, const 
 	const float mod = m_materials ? m_materials->damageMod(attackerMaterial, victimMaterial) : 1.0f;
 	const float amount = mod * collisionMassFactor(attacker, victim) * over * over * angle * angle;
 	if (amount >= 0.1f) {
-		loseHitPoints(victim, amount, collisionCredit(attacker, victim, velocity));
+		loseHitPoints(victim, amount, collisionCredit(attacker, victim, velocity), {"collision_object", {}, {}, attacker});
 	}
 }
 
@@ -1720,7 +1720,8 @@ void GameWorld::roadKill(uint32_t attacker, Player& victim, const Vec3& velocity
 			amount *= (percent < 1 ? 0.0f : std::min(percent, 100.0f)) * 0.01f;
 		}
 		if (amount > 0.0f) {
-			loseHitPoints(victim.object, amount, collisionCredit(attacker, victim.object, velocity));
+			loseHitPoints(victim.object, amount, collisionCredit(attacker, victim.object, velocity),
+				{"collision_object", {}, {}, attacker});
 		}
 	}
 }
