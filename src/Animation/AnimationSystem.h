@@ -75,6 +75,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -366,6 +367,9 @@ private:
 	std::vector<std::pair<std::string, ValueHolder>> m_holders;
 	ValueHolder* m_activeHolder = nullptr;
 	std::map<std::string, std::unique_ptr<Animation>> m_animations;
+	// Their places in m_animations by the path as asked for, in whatever case:
+	// drawing asks for each clip several times a frame.
+	std::unordered_map<std::string, std::unique_ptr<Animation>*> m_animationPlaces;
 	std::map<std::string, std::unique_ptr<Skeleton>> m_skeletons;
 	std::map<std::string, std::unique_ptr<RagDollTemplate>> m_ragDolls;
 };

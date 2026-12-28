@@ -468,7 +468,11 @@ int AnimationSystems::findValueHolder(const std::string& name) const
 
 const Animation* AnimationSystems::animation(const std::string& path)
 {
-	auto& slot = m_animations[lower(path)];
+	std::unique_ptr<Animation>*& place = m_animationPlaces[path];
+	if (!place) {
+		place = &m_animations[lower(path)];
+	}
+	auto& slot = *place;
 	if (!slot) {
 		std::vector<uint8_t> data;
 		auto parsed = m_reader && m_reader(path, data) ? parseAnimation(data) : std::nullopt;

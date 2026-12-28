@@ -107,6 +107,31 @@ TEST(AnimationSystem_FindsTriggersByName)
 	CHECK(system.findTrigger(std::string("a\0\xC4y", 4)) == -1 && system.findTrigger("a") == -1);
 }
 
+// A clip's file is read once, whatever the case of its path, and only when
+// asked for; a missing or broken one is asked for once too, and isn't there.
+TEST(AnimationSystem_ReadsEachClipOnce)
+{
+	std::vector<std::string> read;
+	anim::AnimationSystems systems([&read](const std::string& path, std::vector<uint8_t>& data) {
+		read.push_back(path);
+		data = {1, 2, 3};
+		return path == "broken.baf";
+	});
+	CHECK(read.empty());
+	for (int i = 0; i < 2; ++i) {
+		CHECK(!systems.animation("Missing.baf") && !systems.animation("missing.BAF") && !systems.animation("broken.baf"));
+	}
+	CHECK((read == std::vector<std::string> {"Missing.baf", "broken.baf"}));
+	// The length is the clip's own once the console gives it one, and 1 s without a file.
+	anim::Clip clip {"missing.baf"};
+	CHECK(systems.clipLength(clip) == 1);
+	clip.length = 2.5f;
+	CHECK(systems.clipLength(clip) == 2.5f);
+	clip.length = 0;
+	clip.path = "other.baf";
+	CHECK(systems.clipLength(clip) == 1 && read.size() == 3 && read.back() == "other.baf");
+}
+
 TEST(AnimationSystem_TriggersChooseBundles)
 {
 	Console console;
@@ -203,6 +228,28 @@ TEST(AnimationSystem_SoldierAndRifle)
 	}
 	const int turnLeft = soldier->findTrigger("stand_turnLeft");
 	CHECK(turnLeft >= 0 && soldier->triggers()[static_cast<size_t>(turnLeft)].type == anim::TriggerType::Turn);
+
+	// The same animation by any spelling of its path, and still after all the others are read.
+	const std::string clipPath = soldier->clips()[0].path;
+	std::string shouted = clipPath;
+	std::transform(shouted.begin(), shouted.end(), shouted.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	const anim::Animation* first = systems.animation(clipPath);
+	for (const anim::Clip& clip : soldier->clips()) {
+		systems.animation(clip.path);
+	}
+	CHECK(first && systems.animation(clipPath) == first && systems.animation(shouted) == first);
+	// A reader that asks for the same clip itself: the last one read counts, by either spelling.
+	anim::AnimationSystems* asked = nullptr;
+	int reads = 0;
+	anim::AnimationSystems nested([&](const std::string& path, std::vector<uint8_t>& data) {
+		if (++reads == 1) {
+			asked->animation(shouted);
+		}
+		return files.readFile(path, data);
+	});
+	asked = &nested;
+	const anim::Animation* last = nested.animation(clipPath);
+	CHECK(last && reads == 2 && nested.animation(shouted) == last && nested.animation(clipPath) == last && reads == 2);
 
 	const anim::Skeleton* skeleton = systems.skeleton("Objects/Soldiers/Common/Animations/3p_setup.ske");
 	CHECK(skeleton != nullptr);
