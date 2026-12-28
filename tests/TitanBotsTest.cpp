@@ -937,8 +937,8 @@ TEST(Titan_BotDefenderGoesRoundParkedTransport)
 	CHECK(fought > 0 && shots > 0);
 }
 
-// A defender whose best weapon by the AI's strengths is a thrown gadget with a magazine it can never load fights on
-// with its gun once that is thrown; and one that shoots or reloads holds its place, however long.
+// A defender whose best weapon by the AI's strengths is a thrown gadget fights on with its gun once the last of
+// those is thrown; and one that shoots or reloads holds its place, however long.
 TEST(Titan_BotDefenderFightsOnAfterItsGadgetIsSpent)
 {
 	REMASTER_ONLY();
@@ -965,7 +965,7 @@ TEST(Titan_BotDefenderFightsOnAfterItsGadgetIsSpent)
 	nextIsHunter(level, 2);
 	const int id = armed(level, "Defender", 2, true, {"eu_handgun", "eu_sni", "unl_motionsensor"}, line.shooter + up);
 	const int prey = armed(level, "Boarder", 1, false, {}, line.target + up);
-	CHECK(ammoOf(level, id, "unl_motionsensor").inMag == 1);
+	CHECK(ammoOf(level, id, "unl_motionsensor").rounds > 0);
 	// A request to fire is the bot's input; a shot, a round gone from the gun's magazine.
 	float t = 0, thrownAt = -1, shotAt = -1;
 	int requests = 0, shots = 0, away = 0, longest = 0, rounds = 0;
@@ -977,7 +977,7 @@ TEST(Titan_BotDefenderFightsOnAfterItsGadgetIsSpent)
 		alive = alive && level.world->playerInfo(prey, target) && target.alive && level.world->playerInfo(id, info) && info.alive;
 		if (!alive) return;
 		level.world->setHitPoints(target.soldier, 100);
-		if (thrownAt < 0 && ammoOf(level, id, "unl_motionsensor").inMag == 0) thrownAt = t;
+		if (thrownAt < 0 && ammoOf(level, id, "unl_motionsensor").rounds == 0) thrownAt = t;
 		const int left = ammoOf(level, id, "eu_handgun").inMag;
 		if (thrownAt >= 0) {
 			requests += info.inHandSlot == 2 && bots.lastInputFor(id).fire;

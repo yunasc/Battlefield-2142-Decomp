@@ -2034,9 +2034,9 @@ private:
 	WeaponAi titanGunWeaponAi(const std::string& weapon) const;
 	mutable std::unordered_map<std::string, WeaponAi> m_titanGunWeapons; // by lower-case firearm name
 	// enhanced.botTitan: what a carried weapon's rounds do, from its templates (not its AI strengths), and
-	// whether it has a shot left: a magazine it can never load (reloadTime 0) counts for nothing.
+	// whether it has a shot left.
 	struct TitanArm {
-		bool thrown = false, reloads = false;
+		bool thrown = false;
 		float damage = 0, blast = 0; // a shot's, before the materials
 		int material = 0, blastMaterial = -1;
 	};

@@ -788,7 +788,6 @@ const BotManager::TitanArm& BotManager::titanArm(const std::string& weapon) cons
 	if (t) {
 		const FireArmSettings gun = FireArmSettings::fromTemplate(*t);
 		arm.thrown = gun.thrown;
-		arm.reloads = gun.reloadTime > 0;
 		if (const world::ObjectTemplate* round = m_world.templates().find(gun.projectileTemplate)) {
 			const ProjectileSettings p = ProjectileSettings::fromTemplate(*round);
 			const float rounds = static_cast<float>(std::max(gun.batchSize, 1));
@@ -803,7 +802,7 @@ const BotManager::TitanArm& BotManager::titanArm(const std::string& weapon) cons
 
 bool BotManager::titanShotsLeft(const GameWorld::WeaponAmmo& ammo) const
 {
-	return ammo.magSize < 0 || ammo.inMag > 0 || ((ammo.magsLeft > 0 || ammo.magazines < 0) && titanArm(ammo.weapon).reloads);
+	return ammo.magSize < 0 || ammo.inMag > 0 || ammo.magsLeft > 0 || ammo.magazines < 0;
 }
 
 // What a shot of a carried gun takes from a Titan's part (0: nothing, or a thrown gadget).
@@ -943,8 +942,7 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 				bot.titanFireRestUntil = m_time + 4;
 			}
 			bot.behaviour = "Fire";
-			// The weapon choice counts magazines that can never be loaded: a
-			// weapon without a shot left gives way to a carried gun with some,
+			// A weapon without a shot left gives way to a carried gun with some,
 			// one in its range first.
 			const std::vector<GameWorld::WeaponAmmo> ammo = m_world.weaponAmmo(self.id);
 			const auto shots = [&](const std::string& name) {
