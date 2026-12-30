@@ -5150,6 +5150,8 @@ float BotManager::moveUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float
 					mover.position.z - point.position.z, point.radius);
 			}
 		}
+	} else if (self.driving && bot.titanPodGoalSet && horizontal2(bot.goal - bot.titanPodGoal) < 0.01f) {
+		// enhanced.botTitan (not retail): a launch place of its own; the squad's order, and its reach, lie elsewhere.
 	} else if (const GameWorld::SquadOrder* order = self.squad ? squadOrder(self.team, self.squad) : nullptr) {
 		radius = order->radius;
 	}

@@ -3054,10 +3054,26 @@ struct SuezBots {
 	bool enhanced = true, titanPlay = true;
 	std::optional<ai::NavMesh> mesh, vehicleMesh;
 	std::optional<game::BotManager> bots;
-	SuezBots(const char* gameDir, bool titan) : level(gameDir, "Suez_Canal", 48, true, "mods/bf2142", true), titanPlay(titan)
+	// With `shieldless`, that team's Titan starts at `at` with its shield down.
+	SuezBots(const char* gameDir, bool titan, const char* mod = "mods/bf2142", int shieldless = 0, const physics::Vec3& at = {})
+		: level(gameDir, "Suez_Canal", 48, shieldless == 0, mod, true), titanPlay(titan)
 	{
 		CHECK(level.loaded);
 		if (!level.loaded) return;
+		if (shieldless) {
+			const std::string spawner = shieldless == 1 ? "CPNAME_SC_Ti_Outpost_Titan" : "CPNAME_SC_Ti_InnerBridgeLock_Titan";
+			for (const auto& object : level.objects.objects()) {
+				if (object->objectTemplate() && object->objectTemplate()->name() == spawner) object->setPosition({at.x, at.y, at.z});
+			}
+			level.world->startRound();
+			level.run(0.5f);
+			const auto* titan = level.titan(shieldless);
+			CHECK(titan && std::hypot(titan->position.x - at.x, titan->position.z - at.z) < 5);
+			if (titan) level.world->setHitPoints(titan->object, titan->maxHitPoints * 0.59f);
+			level.run(0.5f);
+			titan = level.titan(shieldless);
+			CHECK(titan && !titan->shield);
+		}
 		loadAircraftAi(level, settings);
 		std::string out;
 		level.console.run("AI/AIDefaultStrategies.ai", {}, out);
@@ -3237,4 +3253,87 @@ TEST(Titan_BotGunnerFiresAtEnemyInRange)
 	level.afterTick = [&] { plain.update(1 / 30.0f); };
 	level.run(8);
 	CHECK(plain.target(gunner) != enemy);
+}
+
+// The pod APC of `team` at x/z with a driver at its wheel, before the bots think.
+static uint32_t podApc(SuezBots& suez, int team, float x, float z, bool botDriver, int& driver)
+{
+	auto& world = *suez.level.world;
+	suez.level.afterTick = nullptr;
+	world::Object* apc = suez.level.objects.create(suez.level.templates.find(team == 1 ? "as_apc_pods" : "eu_apc_pods"),
+		{x, world.terrainHeight(x, z) + 2.5f, z});
+	CHECK(apc != nullptr);
+	if (!apc) return 0;
+	apc->setTeam(team);
+	suez.level.run(1);
+	driver = world.addPlayer("Driver", team, botDriver);
+	CHECK(world.joinAiSquad(driver) != 0 || !botDriver);
+	CHECK(world.spawnSoldier(driver));
+	game::GameWorld::PlayerInfo info;
+	CHECK(world.playerInfo(driver, info) && world.setSoldierPosition(info.soldier, {apc->position().x, apc->position().y, apc->position().z}));
+	game::SoldierInput use;
+	use.use = true;
+	world.setInput(driver, use);
+	suez.level.run(1 / 30.0f);
+	world.setInput(driver, {});
+	suez.level.run(1 / 30.0f);
+	CHECK(world.playerInfo(driver, info) && info.vehicle == apc->id() && info.driving);
+	return apc->id();
+}
+
+// enhanced.botTitan: a pod APC's driver drives all the way to its launch place beside the enemy's shieldless Titan
+// and launches, with the 80 m of its squad's order, which lies elsewhere, no reach of that place; also with an enemy
+// soldier in sight on the way.
+TEST(Titan_BotApcDriverReachesItsLaunchPlace)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const int team : {1, 2}) {
+		for (const bool enemy : {false, true}) {
+			SuezBots suez(gameDir, true, "mods/Project_Remaster_v17_Final", 3 - team, {296, 152.36f, 64});
+			if (!suez.level.loaded || !suez.vehicleMesh) return;
+			auto& world = *suez.level.world;
+			int driver = -1;
+			const uint32_t apc = podApc(suez, team, 254, -182, true, driver);
+			if (!apc) return;
+			int foe = -1;
+			if (enemy) {
+				foe = world.addPlayer("Foe", 3 - team, false);
+				game::GameWorld::PlayerInfo info;
+				CHECK(world.spawnSoldier(foe) && world.playerInfo(foe, info));
+				CHECK(world.setSoldierPosition(info.soldier, {290, world.terrainHeight(290, -110) + 1, -110}));
+			}
+			bool pod = false, elsewhere = false;
+			float fired = 0, last = 1e9f, orderRadius = 0;
+			std::map<std::string, int> did;
+			suez.level.afterTick = [&] {
+				suez.bots->update(1 / 30.0f);
+				game::GameWorld::PlayerInfo info;
+				if (foe >= 0 && world.playerInfo(foe, info)) world.setHitPoints(info.soldier, 100);
+				if (!world.playerInfo(driver, info)) return;
+				world.setHitPoints(apc, 1200);
+				pod = pod || world.ridingPod(driver);
+				if (pod || info.vehicle != apc) return;
+				++did[suez.bots->behaviour(driver)];
+				fired += suez.bots->behaviour(driver) == "Fire" ? 1 / 30.0f : 0;
+				if (const auto* order = suez.bots->squadOrder(team, info.squad)) {
+					orderRadius = order->radius;
+					elsewhere = std::hypot(order->position.x - 274, order->position.z + 43) > 100;
+				}
+				last = 1e9f;
+				for (const physics::Vec3& s : suez.bots->titanLandingSpots(3 - team, team)) {
+					last = std::min(last, std::hypot(s.x - info.position.x, s.z - info.position.z));
+				}
+			};
+			const float ran = suez.level.runUntil(120, [&] { return pod; });
+			std::fprintf(stderr, "  team %d, enemy in sight %d: pod %d after %.0f s, last %.0f m from a landing spot, order radius %.0f, fired %.0f s;",
+				team, enemy, pod, ran, last, orderRadius, fired);
+			for (const auto& [name, ticks] : did) std::fprintf(stderr, " %s %d", name.c_str(), ticks);
+			std::fprintf(stderr, "\n");
+			CHECK(orderRadius == 80 && elsewhere); // the squad's order there is, somewhere else
+			CHECK(!enemy || fired > 0);
+			CHECK(pod);
+		}
+	}
 }
