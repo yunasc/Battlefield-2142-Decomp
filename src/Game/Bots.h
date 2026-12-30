@@ -1496,6 +1496,8 @@ private:
 		float titanRideAt = -1e9f;
 		uint32_t titanRideIn = 0; // the APC a boarder rides in, since when, and when it last moved (titanRideWaits)
 		float titanRideSince = 0, titanRideMoved = 0;
+		uint32_t titanRideLeft = 0; // the one he got out of on foot, and when: titanRideGoal's alone, BBChange may take him back
+		float titanRideLeftAt = -1e9f;
 		physics::Vec3 titanAt;    // BotsTitan.cpp: where it last made a metre's way (in its Titan's frame), and when
 		float titanAtTime = 0;
 		float titanCutOffSince = -1; // aboard its own Titan off the grid or with no way to a whole part: since when

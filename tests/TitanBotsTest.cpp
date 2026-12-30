@@ -3712,16 +3712,16 @@ TEST(Titan_BotApcDriverReachesItsLaunchPlace)
 
 // enhanced.botTitan: a boarder beside a pod APC no pod can leave yet (a person at the wheel, some 220 m from the
 // enemy's Titan) gets in once and waits: while the APC moves he keeps his seat, once it has stood a while he gets out
-// and leaves it alone, not in and out several times a second. An APC near its end he leaves at once. To one parked at
-// a launch place he walks all the way, from inside his squad's order's 80 m, and launches.
+// and leaves it alone, not in and out several times a second. An APC near its end he leaves at once, so too at
+// a person's "bail out", until called back, and out of a strike; a gun seat come free he takes. To one parked at a launch place he walks all the way, from inside his squad's order's 80 m, and launches.
 TEST(Titan_BotBoarderWaitsInApcOnItsWay)
 {
 	REMASTER_ONLY();
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
 	if (!gameDir) return;
-	enum Case { Stands, Moves, Burns, Ready };
+	enum Case { Stands, Moves, Burns, Ready, Ordered, Recalled, Struck, GunFree };
 	for (const int team : {1, 2}) {
-		for (const Case what : {Stands, Moves, Burns, Ready}) {
+		for (const Case what : {Stands, Moves, Burns, Ready, Ordered, Recalled, Struck, GunFree}) {
 			SuezBots suez(gameDir, true, "mods/Project_Remaster_v17_Final", 3 - team, {296, 152.36f, 64});
 			if (!suez.level.loaded || !suez.vehicleMesh) return;
 			auto& world = *suez.level.world;
@@ -3750,7 +3750,8 @@ TEST(Titan_BotBoarderWaitsInApcOnItsWay)
 				CHECK(world.setSoldierPosition(foe.soldier, {x, world.terrainHeight(x, z) + 1, z}));
 			}
 			int in = 0, out = 0, seated = 0, moving = 0, ticks = 0, orders = 0;
-			float inAt = -1, outAt = -1, burntAt = -1;
+			float inAt = -1, outAt = -1, burntAt = -1, toldAt = -1, gunAt = -1, backAt = -1, againAt = -1;
+			int inBefore = 0;
 			bool was = false, pod = false;
 			suez.level.afterTick = [&] {
 				suez.bots->update(1 / 30.0f);
@@ -3781,16 +3782,108 @@ TEST(Titan_BotBoarderWaitsInApcOnItsWay)
 					burntAt = burntAt < 0 ? now : burntAt;
 					world.setHitPoints(apc, 300); // of 1200, under the vehicle floor
 				}
+				if (what == GunFree && is && info.seat == 1 && gunAt < 0) gunAt = now;
+				if (toldAt < 0 && inAt >= 0 && now > inAt + 2) {
+					toldAt = now;
+					if (what == Ordered || what == Recalled) world.radioMessage(driver, game::GameWorld::targetChannel("TCVehicle"), "bail_out");
+					if (what == Struck) suez.bots->noteStrike(team, {at.x, world.terrainHeight(at.x, at.z), at.z});
+					if (what == GunFree) world.removePlayer(gunner);
+				}
+				if (what == Recalled && backAt < 0 && toldAt >= 0 && now > toldAt + 6) {
+					backAt = now;
+					inBefore = in;
+					world.radioMessage(driver, game::GameWorld::targetChannel("TCLocalTeam"), "get_in");
+				}
+				if (what == Recalled && backAt >= 0 && in > inBefore && againAt < 0) againAt = now;
 			};
-			suez.level.runUntil(what == Ready ? 60 : 40, [&] { return pod; });
-			static const char* names[] = {"stands", "moves", "burns", "ready"};
-			std::fprintf(stderr, "  team %d, %s: in %d times, first at %.1f s, first out at %.1f s, %.1f s seated, %.1f s under way, pod %d, orders %.1f s of %.1f\n",
-				team, names[what], in, inAt, outAt, seated / 30.0f, moving / 30.0f, pod, orders / 30.0f, ticks / 30.0f);
+			suez.level.runUntil(what == Ready || what == Ordered ? 60 : 40, [&] { return pod; });
+			static const char* names[] = {"stands", "moves", "burns", "ready", "ordered", "recalled", "struck", "gun free"};
+			std::fprintf(stderr, "  team %d, %s: in %d times, first at %.1f s, first out at %.1f s, %.1f s seated, %.1f s under way, pod %d, orders %.1f s of %.1f, told at %.1f, at the gun %.1f, called back at %.1f, in at %.1f\n",
+				team, names[what], in, inAt, outAt, seated / 30.0f, moving / 30.0f, pod, orders / 30.0f, ticks / 30.0f, toldAt, gunAt, backAt, againAt);
 			CHECK(in >= 1 && in <= 2);
 			if (what == Stands) CHECK(out >= 1 && outAt - inAt > 5 && outAt - inAt < 20);
 			if (what == Moves) CHECK(out == 0 && moving > 20 * 30);
 			if (what == Burns) CHECK(out >= 1 && burntAt > 0 && outAt >= burntAt && outAt - burntAt < 3);
+			// All before the 12 s that end his wait anyway. Told to get out he stays out: the APC is closed to bots.
+			// Called back he comes once the "bail out" he still heeds is over (10 s), not 30 s after he left. A
+			// strike sends him out once it is 4 s old (AIDLL 0x1006c759).
+			if (what == Ordered) CHECK(in == 1 && outAt >= toldAt && outAt - toldAt < 3);
+			if (what == Recalled) CHECK(inBefore == 1 && outAt < backAt && againAt >= backAt && againAt - backAt < 10);
+			if (what == Struck) CHECK(outAt - toldAt > 3.9f && outAt - toldAt < 7);
+			if (what == GunFree) CHECK(gunAt >= toldAt && gunAt - toldAt < 3 && (outAt < 0 || outAt > gunAt));
 			CHECK(pod == (what == Ready));
+		}
+	}
+}
+
+// enhanced.botTitan: a person's "bail out" closes his APC to the boarders too, at a launch place as anywhere and for
+// one already beside it; his "get in" opens it again, and so does his getting out with the use key. A bot at the gun
+// gets out, and is back at once when called.
+TEST(Titan_BotBoarderHeedsBailOutAtALaunchPlace)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const int team : {1, 2}) {
+		for (const bool byKey : {false, true}) {
+			SuezBots suez(gameDir, true, "mods/Project_Remaster_v17_Final", 3 - team, {296, 152.36f, 64});
+			if (!suez.level.loaded || !suez.vehicleMesh) return;
+			auto& world = *suez.level.world;
+			int driver = -1;
+			const physics::Vec3 at {274, 0, -43};
+			const uint32_t apc = podApc(suez, team, at.x, at.z, false, driver);
+			if (!apc) return;
+			game::GameWorld::PlayerInfo info;
+			const int gunner = world.addPlayer("Gunner", team, true), boarder = world.addPlayer("Boarder", team, true);
+			CHECK(world.joinAiSquad(gunner) != 0 && world.joinAiSquad(boarder) != 0);
+			world.setSpawnVehicle(gunner, apc);
+			CHECK(world.spawnSoldier(gunner) && world.playerInfo(gunner, info) && info.vehicle == apc && info.seat == 1);
+			CHECK(world.spawnSoldier(boarder) && world.playerInfo(boarder, info));
+			CHECK(world.setSoldierPosition(info.soldier, {at.x, world.terrainHeight(at.x, at.z - 25) + 1, at.z - 25}));
+			float now = 0, closedAt = -1, openAt = -1, gunnerOut = -1, gunnerBack = -1, podAt = -1, distance = 0;
+			int closedIn = 0;
+			suez.level.afterTick = [&] {
+				suez.bots->update(1 / 30.0f);
+				now += 1 / 30.0f;
+				game::GameWorld::PlayerInfo gun, man, person;
+				if (!world.playerInfo(gunner, gun) || !world.playerInfo(boarder, man) || !world.playerInfo(driver, person)) return;
+				world.setHitPoints(gun.soldier, 100);
+				world.setHitPoints(man.soldier, 100);
+				podAt = podAt < 0 && (world.ridingPod(boarder) || world.ridingPod(gunner)) ? now : podAt; // the first to a pod seat
+				if (closedAt < 0 && std::hypot(man.position.x - at.x, man.position.z - at.z) < 9) {
+					closedAt = now; // he has chosen it, and is a second from its door
+					distance = std::hypot(man.position.x - at.x, man.position.z - at.z);
+					world.radioMessage(driver, game::GameWorld::targetChannel("TCVehicle"), "bail_out");
+				} else if (closedAt >= 0 && openAt < 0) {
+					gunnerOut = gunnerOut < 0 && !gun.vehicle ? now : gunnerOut;
+					closedIn += man.vehicle != 0 || (gunnerOut >= 0 && gun.vehicle != 0);
+					// Past the 30 s a boarder leaves an APC alone; called back sooner than that.
+					if (now > closedAt + (byKey ? 40 : 10)) {
+						openAt = now;
+						if (byKey) {
+							// They have walked off meanwhile, past the 75 m BBChange looks for a vehicle: back beside it.
+							world.setSoldierPosition(gun.soldier, {at.x, world.terrainHeight(at.x, at.z - 10) + 1, at.z - 10});
+							world.setSoldierPosition(man.soldier, {at.x, world.terrainHeight(at.x, at.z - 25) + 1, at.z - 25});
+							game::SoldierInput use;
+							use.use = true;
+							world.setInput(driver, use);
+						} else {
+							world.radioMessage(driver, game::GameWorld::targetChannel("TCLocalTeam"), "get_in");
+						}
+					}
+				} else if (openAt >= 0) {
+					if (byKey) world.setInput(driver, {});
+					gunnerBack = gunnerBack < 0 && gun.vehicle != 0 ? now : gunnerBack;
+				}
+			};
+			suez.level.runUntil(80, [&] { return openAt >= 0 && now > openAt + 20; });
+			std::fprintf(stderr, "  team %d, %s: closed at %.1f s (%.1f m), gunner out at %.1f, %d ticks in it while closed, open at %.1f, gunner back at %.1f, pod at %.1f\n",
+				team, byKey ? "use key" : "get in", closedAt, distance, gunnerOut, closedIn, openAt, gunnerBack, podAt);
+			CHECK(closedAt > 0 && gunnerOut >= closedAt && gunnerOut - closedAt < 3);
+			CHECK(closedIn == 0);
+			CHECK(openAt > 0 && !suez.bots->closedToBots(apc));
+			CHECK(podAt > openAt && podAt - openAt < 20);
+			CHECK(gunnerBack > openAt && gunnerBack - openAt < 10);
 		}
 	}
 }

@@ -1802,8 +1802,8 @@ bool BotManager::titanPod(Bot& bot, const GameWorld::PlayerInfo& self, SoldierIn
 	}
 	if (bot.titanRideIn && bot.titanRideIn != self.vehicle) {
 		if (!self.vehicle) { // out of the APC on foot, not in a pod: not back in for 30 s
-			bot.abandonedVehicle = bot.titanRideIn;
-			bot.abandonedAt = m_time;
+			bot.titanRideLeft = bot.titanRideIn;
+			bot.titanRideLeftAt = m_time;
 			bot.titanRide = 0;
 		}
 		bot.titanRideIn = 0;
@@ -2577,7 +2577,9 @@ float BotManager::titanLayer(const Bot& bot, const GameWorld::PlayerInfo& self)
 // A boarder on foot on the ground: to a vehicle within 120 m with a free
 // pod seat, its own team's or no one's (an APC left beside the enemy's
 // Titan, whoever brought it; one a teammate drives within 40 m). One he
-// got out of on foot only where a pod can leave it, for 30 s.
+// got out of on foot only where a pod can leave it, for 30 s or
+// until a person in it calls "get in"; none a person closed to the bots
+// ("bail out", as BBChange heeds it).
 bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal)
 {
 	if (self.vehicle || titanRole(self) != 1) {
@@ -2593,10 +2595,14 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 		bot.titanRide = 0;
 		const std::vector<physics::Vec3> spots = titanLandingSpots(enemy->team, self.team);
 		float best = 120;
+		const Bot::Radio* getIn = heardFromHuman(bot, 1);
+		GameWorld::PlayerInfo caller;
+		const uint32_t called = getIn && getIn->at > bot.titanRideLeftAt && !heardFromHuman(bot, 0) && m_world.playerInfo(getIn->sender, caller) ? caller.vehicle : 0;
 		for (const GameWorld::VehicleInfo& v : m_vehicles) {
 			const world::Object* o = m_world.objects().find(v.object);
 			const float d = horizontal(v.position - self.position);
-			if (!v.working || d >= best || !o || (o->team() != 0 && o->team() != self.team) || aboard(*enemy, v.position)) {
+			if (!v.working || d >= best || !o || (o->team() != 0 && o->team() != self.team) || aboard(*enemy, v.position)
+				|| m_closedToBots.count(v.object)) {
 				continue;
 			}
 			const std::vector<GameWorld::SeatLayout> seats = m_world.vehicleSeats(v.object);
@@ -2609,7 +2615,7 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 			for (const physics::Vec3& sp : spots) {
 				toSpot = std::min(toSpot, horizontal(sp - v.position));
 			}
-			const bool left = v.object == bot.abandonedVehicle && m_time - bot.abandonedAt < 30;
+			const bool left = v.object == bot.titanRideLeft && v.object != called && m_time - bot.titanRideLeftAt < 30;
 			if (seat && ((!left && (v.driverFree ? toSpot >= 25 && toSpot <= 130 : d < 40))
 				|| (toSpot <= 130 && titanPodReadyAt(v.position, v.object, self.team)))) {
 				best = d;
@@ -2618,7 +2624,7 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 		}
 	}
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
-		if (bot.titanRide && v.object == bot.titanRide) {
+		if (bot.titanRide && v.object == bot.titanRide && !m_closedToBots.count(v.object)) {
 			goal = v.position;
 			return true;
 		}
@@ -2633,7 +2639,7 @@ void BotManager::titanRide(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 		return;
 	}
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
-		if (v.object == bot.titanRide && horizontal(v.position - self.position) < 6) {
+		if (v.object == bot.titanRide && !m_closedToBots.count(v.object) && horizontal(v.position - self.position) < 6) {
 			input.use = !bot.usedLast;
 		}
 	}

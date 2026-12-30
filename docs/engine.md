@@ -14626,7 +14626,9 @@ middle: else it goes on to there), its look is within 2 degrees of it and it
 has slowed under 1 m/s. On the ground a boarder in the pod seat of an APC that
 no pod can leave yet keeps it while the APC moves (up to 2 minutes) and for
 12 s where it stands (`titanRideWaits`); out on foot he doesn't get into it
-again for 30 s, unless a pod can leave it by then. While enemies are aboard, bots
+again for 30 s, unless a pod can leave it by then or a person in it calls "get
+in". An APC a person closed with "bail out" he leaves alone until that "get
+in", or until the person gets out with the use key. While enemies are aboard, bots
 without a Titan role respawn on their own Titan until there are two
 defenders on foot aboard for each boarder. This is native enhanced AI, not
 retail parity.
