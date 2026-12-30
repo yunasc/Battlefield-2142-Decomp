@@ -430,6 +430,111 @@ TEST(Titan_BotRiderWaitsForItsPod)
 	}
 }
 
+// The same with the enemy's shield down, over its deck: riders who spawn into the transport there (a mobile spawn
+// point), with less than a second to the next exit press, and one whose second ends within a press.
+TEST(Titan_BotSpawnedOverTheEnemyDeckWaitsForItsPod)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, mod);
+		CHECK(level.loaded);
+		if (!level.loaded) continue;
+		game::BotSettings settings;
+		loadAircraftAi(level, settings);
+		const bool enhanced = true;
+		settings.enhanced = &enhanced;
+		settings.botTitan = &enhanced;
+		game::BotManager bots(*level.world, settings);
+		const auto board = [&](const std::string& name, int team, uint32_t transport) {
+			const auto spawns = level.world->spawnVehicles(team);
+			CHECK(std::find(spawns.begin(), spawns.end(), transport) != spawns.end());
+			const int id = level.world->addPlayer(name, team, true);
+			level.world->setSpawnVehicle(id, transport);
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->spawnSoldier(id) && level.world->playerInfo(id, info) && info.vehicle == transport);
+			return id;
+		};
+		// When in a second of the bots' clock each sits down: 0.9, 0.5 and 0.1 s before a press, and a tick into one
+		// (its second ends within the next, on the press's second tick).
+		constexpr float kSits[] = {0.1f, 0.5f, 0.9f, 1 / 30.0f};
+		struct Rider { int id = -1; float satAt = 0, outAt = -1; bool pod = false, aboard = false; };
+		struct Flight { uint32_t transport = 0; int first = -1; std::vector<Rider> riders; };
+		std::map<int, Flight> flights;
+		for (int team : {1, 2}) {
+			const auto* titan = level.titan(team);
+			CHECK(titan != nullptr);
+			if (!titan) continue;
+			level.world->setHitPoints(titan->object, titan->maxHitPoints * 0.59f);
+			Flight& flight = flights[team];
+			for (const auto& v : level.world->vehicleList()) {
+				world::Object* object = level.objects.find(v.object);
+				if (!object || !object->objectTemplate()) continue;
+				const std::string& name = object->objectTemplate()->name();
+				const physics::Vec3 local = level.world->titanToLocal(titan->object, v.position);
+				if ((name == "as_at_spawn" || name == "eu_at_spawn") && std::abs(local.x) < 40
+					&& std::abs(local.z) < 100 && std::abs(local.y) < 30) {
+					flight.transport = v.object;
+					object->setTeam(team);
+					break;
+				}
+			}
+			CHECK(flight.transport != 0);
+			if (!flight.transport) continue;
+			board("Pilot" + std::to_string(team), team, flight.transport);
+			flight.first = board("First" + std::to_string(team), team, flight.transport);
+		}
+		float now = 0; // the bots' clock
+		level.afterTick = [&] {
+			bots.update(1 / 30.0f);
+			now += 1 / 30.0f;
+			for (auto& [team, flight] : flights) {
+				if (!level.objects.find(flight.transport)) continue;
+				level.world->setHitPoints(flight.transport, 1500); // the enemy's anti-air is not what is asked here
+				game::GameWorld::PlayerInfo info;
+				// The first rider's drop shows the transport is over the deck.
+				if (flight.first >= 0 && level.world->ridingPod(flight.first)) flight.first = -1;
+				if (flight.first < 0 && flight.riders.size() < std::size(kSits) && (flight.riders.empty() || flight.riders.back().outAt >= 0)
+					&& std::abs(std::fmod(now, 1.0f) - kSits[flight.riders.size()]) < 0.017f) {
+					Rider rider;
+					rider.id = board("Rider" + std::to_string(team) + std::to_string(flight.riders.size()), team, flight.transport);
+					rider.satAt = now;
+					flight.riders.push_back(rider);
+					continue;
+				}
+				for (Rider& rider : flight.riders) {
+					if (!level.world->playerInfo(rider.id, info)) continue;
+					if (rider.outAt < 0 && info.vehicle != flight.transport) {
+						rider.outAt = now;
+						rider.pod = level.world->ridingPod(rider.id);
+					}
+					const physics::Vec3 local = level.world->titanToLocal(level.world->titanOf(3 - team), info.position);
+					rider.aboard = rider.aboard || (rider.outAt >= 0 && info.alive && !info.vehicle && std::abs(local.x) < 35 && std::abs(local.z) < 95
+						&& local.y > -15 && local.y < 25);
+				}
+			}
+		};
+		level.runUntil(180, [&] {
+			return std::all_of(flights.begin(), flights.end(), [&](const auto& f) {
+				return f.second.riders.size() == std::size(kSits) && f.second.riders.back().outAt >= 0 && now - f.second.riders.back().outAt > 8;
+			});
+		});
+		CHECK(flights.size() == 2);
+		for (const auto& [team, flight] : flights) {
+			CHECK(flight.riders.size() == std::size(kSits));
+			for (const Rider& rider : flight.riders) {
+				std::fprintf(stderr, "  %s team %d: sat %.3f s, out after %.3f s, in a pod %d, seen on the enemy's Titan %d\n", mod, team, rider.satAt,
+					rider.outAt - rider.satAt, rider.pod, rider.aboard);
+				CHECK(rider.outAt >= 0);
+				CHECK(rider.outAt - rider.satAt > 0.98f && rider.outAt - rider.satAt < 2.2f);
+				CHECK(rider.pod);
+				CHECK(rider.aboard);
+			}
+		}
+	}
+}
+
 // Air transports away from the deck, even near a Titan, are not deck sorties.
 TEST(Titan_BotsLeaveOtherTransportsToOrdinaryAi)
 {

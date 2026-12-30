@@ -1822,7 +1822,8 @@ bool BotManager::titanPod(Bot& bot, const GameWorld::PlayerInfo& self, SoldierIn
 		const float up = self.position.y - spot.y;
 		bot.behaviour = "TitanFly";
 		if (!self.driving) {
-			input.use = d < 40 && up > -3 && std::fmod(m_time, 1.0f) < 0.1f;
+			// As titanSortie's: before its second in the seat is over the press would put it out on foot.
+			input.use = d < 40 && up > -3 && m_world.podExitReady(self.id) && std::fmod(m_time, 1.0f) < 0.1f;
 			return true;
 		}
 		const GameWorld::TitanInfo* home = titanOf(titans, self.team);
