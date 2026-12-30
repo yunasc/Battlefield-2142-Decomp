@@ -14620,7 +14620,10 @@ or the core (a hull ledge it dropped onto and cannot climb back from, or a
 spot off the grid) walks outward and jumps until it drops off the hull and
 parachutes down (`titanLeave`), instead of standing under the ordinary
 ground AI. Boarders stop to fire for at most 6 s, then walk on for 4 s,
-so an unreachable defender cannot hold them. While enemies are aboard, bots
+so an unreachable defender cannot hold them. A boarder shoots at a console or
+the core once its own way there is clear (its cell was judged from the
+middle: else it goes on to there), its look is within 2 degrees of it and it
+has slowed under 1 m/s. While enemies are aboard, bots
 without a Titan role respawn on their own Titan until there are two
 defenders on foot aboard for each boarder. This is native enhanced AI, not
 retail parity.

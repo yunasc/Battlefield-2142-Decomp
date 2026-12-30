@@ -1082,11 +1082,35 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 		// bursts (a tap for a single-shot weapon, a burst for an automatic).
 		input.throttle = input.strafe = 0;
 		if (!own) {
-			physics::Vec3 at = goal->position, local;
-			if (m_world.titanPartAimPoint(goal->id, local)) {
-				at = m_world.titanToWorld(titan->object, local); // the middle of its faces, which the spot's rounds reach
+			physics::Vec3 at = goal->position, middle;
+			const bool faces = m_world.titanPartAimPoint(goal->id, middle);
+			if (faces) {
+				at = m_world.titanToWorld(titan->object, middle); // the middle of its faces, which the spot's rounds reach
 			}
 			aim(bot, self, at, {}, true, {}, input, seconds);
+			// The spot is good from its cell's middle, and the bot stands anywhere in the cell and turns its look by
+			// degrees: a wall in its own way, and it goes on to the middle; its look not on the part yet, and it waits.
+			bool shut = false, onPart = true;
+			const physics::Vec3& spot = g.cells[static_cast<size_t>(cell)].at;
+			const auto reaches = [&](const physics::Vec3& from, const physics::Vec3& to) {
+				const physics::Vec3 way = to - from;
+				return m_world.titanLocalShot(titan->object, from, to + way * (0.5f / std::max(std::sqrt(physics::lengthSquared(way)), 1e-3f))) == goal->id;
+			};
+			// To `room` m either side of the middle too: rounds spread a degree, into a wall's edge just beside the way.
+			const auto clear = [&](const physics::Vec3& from, float room) {
+				const physics::Vec3 way = middle - from;
+				const physics::Vec3 side = physics::Vec3 {way.z, 0, -way.x} * (room / std::max(horizontal(way), 1e-3f));
+				return reaches(from, middle + side) && (room <= 0 || reaches(from, middle - side));
+			};
+			const physics::Vec3 spotEye = spot + physics::Vec3 {0, 1.5f, 0};
+			if (faces && clear(spotEye, 0)) {
+				const physics::Vec3 from = botEye(self), camera = m_world.titanToLocal(titan->object, from), way = at - from;
+				const float yaw = self.yaw / 57.29578f, pitch = input.aimPitch / 57.29578f, distance = std::sqrt(physics::lengthSquared(way));
+				const physics::Vec3 look {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+				shut = !clear(camera, clear(spotEye, 0.05f) ? 0.05f : 0.0f);
+				onPart = !shut && horizontal(self.velocity) < 1 && physics::dot(look, way) > std::cos(2 / 57.29578f) * distance
+					&& reaches(camera, m_world.titanToLocal(titan->object, from + look * distance));
+			}
 			const physics::Vec3 eye = self.position + physics::Vec3 {0, 1.6f, 0};
 			const physics::Vec3 d = at - eye;
 			const float yawOff = std::remainder(std::atan2(d.x, d.z) * 57.29578f - (self.yaw + input.turn), 360.0f);
@@ -1098,7 +1122,13 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 				mate = mate || (p.id != self.id && p.alive && p.team == self.team && !p.vehicle && physics::lengthSquared(eye + d * along - chest) < 0.7f * 0.7f);
 			}
 			input.strafe = mate ? (self.id % 2 ? 1.0f : -1.0f) : 0.0f;
-			input.fire = loaded && !mate && std::fabs(yawOff) < 4 && std::fmod(m_time, 0.8f) < 0.6f && self.roundsInMag != 0 && !self.reloading;
+			if (shut) {
+				const physics::Vec3 step = m_world.titanToWorld(titan->object, spot) - self.position;
+				const float off = std::atan2(step.x, step.z) - (self.yaw + input.turn) / 57.29578f;
+				input.throttle = std::cos(off);
+				input.strafe = std::sin(off);
+			}
+			input.fire = loaded && !mate && onPart && std::fabs(yawOff) < 4 && std::fmod(m_time, 0.8f) < 0.6f && self.roundsInMag != 0 && !self.reloading;
 			input.reload = loaded && self.roundsInMag == 0 && !bot.reloadedLast;
 		}
 		handleWeapon(bot, self, input);
