@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -932,6 +933,86 @@ DeckLine deckLine(const TitanLevel& level, const std::vector<physics::Vec3>& spo
 }
 
 } // namespace
+
+// No enemy aboard and the own shield down: the defenders walk each to its own console of those still whole (by
+// its number), and with the last one lost to none.
+// (The posts were once read after they were freed: only MallocScribble=1 or ASan tells every time.)
+TEST(Titan_BotDefendersTakeTheirPosts)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, mod);
+		CHECK(level.loaded);
+		if (!level.loaded) continue;
+		game::BotSettings settings;
+		loadAircraftAi(level, settings);
+		const bool enhanced = true;
+		settings.enhanced = &enhanced;
+		settings.botTitan = &enhanced;
+		game::BotManager bots(*level.world, settings);
+		for (const int team : {1, 2}) {
+			const uint32_t titan = level.world->titanOf(team);
+			level.world->setHitPoints(titan, level.titan(team)->maxHitPoints * 0.59f);
+			const auto consoles = [&] {
+				std::vector<game::GameWorld::TitanPartInfo> whole;
+				for (const auto& part : level.world->titanParts(team, titan)) {
+					if (part.kind == game::GameWorld::TitanPartInfo::Console && !part.wreck) whole.push_back(part);
+				}
+				return whole;
+			};
+			std::vector<int> ids;
+			for (int i = 0; i < 2; ++i) {
+				const int id = armed(level, "Post" + std::to_string(team) + std::to_string(i), team, true, {},
+					level.world->titanToWorld(titan, {(i - 0.5f) * 1.6f, 11.5f, -40}));
+				CHECK(level.world->joinAiSquad(id) != 0);
+				ids.push_back(id);
+			}
+			std::map<int, float> nearest;
+			std::map<int, int> defended;
+			level.afterTick = [&] {
+				bots.update(1 / 30.0f);
+				const auto whole = consoles();
+				for (const int id : ids) {
+					game::GameWorld::PlayerInfo info;
+					if (whole.empty() || !level.world->playerInfo(id, info) || !info.alive || info.vehicle) continue;
+					level.world->setHitPoints(info.soldier, 100);
+					defended[id] += bots.behaviour(id) == "TitanDefend";
+					const float away = std::sqrt(physics::lengthSquared(whole[static_cast<size_t>(id) % whole.size()].position - info.position));
+					nearest[id] = nearest.count(id) ? std::min(nearest[id], away) : away;
+				}
+			};
+			// All the consoles, then one fewer: other posts, by the number of those left.
+			for (const size_t left : {size_t {4}, size_t {3}}) {
+				if (consoles().size() > left) {
+					level.world->applyDamage(consoles().front().id, 1e6f);
+					level.run(0.1f);
+				}
+				CHECK(consoles().size() == left);
+				nearest.clear();
+				defended.clear();
+				level.run(60);
+				for (const int id : ids) {
+					std::fprintf(stderr, "  %s team %d, %zu consoles: bot %d defended %.1f s, %.1f m from its post at the nearest\n", mod, team, left, id,
+						defended[id] / 30.0f, nearest.count(id) ? nearest[id] : -1.0f);
+					CHECK(defended[id] > 0);
+					CHECK(nearest.count(id) && nearest[id] < 12); // a place that sees it, 10 m off at the best here
+				}
+			}
+			while (!consoles().empty()) {
+				level.world->applyDamage(consoles().front().id, 1e6f);
+				level.run(1 / 30.0f);
+			}
+			level.afterTick = [&] { bots.update(1 / 30.0f); };
+			level.run(0.5f);
+			for (const int id : ids) {
+				CHECK(bots.behaviour(id) != "TitanDefend");
+			}
+			level.afterTick = nullptr;
+		}
+	}
+}
 
 // A defender after a boarder below decks, the transport parked on its way (the grid is the Titan's mesh alone):
 // it goes round it, where it used to push against it for minutes. The places are a recorded round's.
