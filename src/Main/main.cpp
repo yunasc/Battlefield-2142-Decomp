@@ -11309,9 +11309,10 @@ int runGame(Options& options, Session& session)
 				std::printf("  %zu objects out of the world\n", lost.size());
 			}
 			for (const auto& titan : round.titans()) {
+				// "shield up" is the HUD's span above 60 %, as simlab's parsers/titan.py checks it, not the forcefield.
 				std::printf("  titan %s: %.0f / %.0f hit points (%.1f %%%s), consoles %d of %d, core %s, at %.0f/%.0f/%.0f\n",
 					titan.team == 1 ? "PAC" : "EU", titan.hitPoints, titan.maxHitPoints, titan.percent,
-					titan.wreck ? ", a wreck" : titan.shield ? ", shield up" : ", shield down", titan.consolesLeft,
+					titan.wreck ? ", a wreck" : titan.canMove ? ", shield up" : ", shield down", titan.consolesLeft,
 					titan.consoles, titan.coreDestroyed ? "destroyed" : titan.coreExposed ? "exposed" : "closed",
 					titan.position.x, titan.position.y, titan.position.z);
 			}

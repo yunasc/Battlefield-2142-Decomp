@@ -2778,7 +2778,7 @@ public:
 		physics::Vec3 position, velocity;
 		float hitPoints = 0, maxHitPoints = 0;
 		float percent = 0;      // armour vtable 0x40 (0x00651f90): hit points over the maximum, x 100
-		bool shield = false;    // above 60 %: the HUD's shield span (HudElementsTitans.con), the forcefield up
+		bool shield = false;    // the forcefield stands: gone at 61 % (destroyOnParentDamageLevel), before the 60 % of canMove
 		bool canMove = false;   // above 60 % (0x005aca70's +0x35 against *0x00a6afbc)
 		bool hasTarget = false; // a commander's move order in force
 		physics::Vec3 target;
@@ -5609,6 +5609,7 @@ private:
 	};
 	std::vector<Titan> m_titans;
 	bool insideTitanHull(const Titan& titan, const physics::Vec3& point) const;
+	static bool titanShieldUp(const Titan& titan);
 	std::vector<std::unique_ptr<ObjectSpawner>> m_newSpawners; // a Titan's, made during the spawners' loop
 	static constexpr uint32_t kTitanPartIds = 0x7f000000u;
 	// The armour's damage lists (0x006557a0): +0x220 every hit, +0x22c a

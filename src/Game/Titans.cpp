@@ -329,6 +329,13 @@ float GameWorld::titanPercent(const TitanPart& part) const
 	return part.wreckHitPoints > 0 ? part.hitPoints / part.wreckHitPoints * 100.0f : -100.0f;
 }
 
+// Whether its forcefield stands: false for a Titan without one, as 0x004bbf60's tail has it.
+bool GameWorld::titanShieldUp(const Titan& titan)
+{
+	return std::any_of(titan.parts.begin(), titan.parts.end(),
+		[](const TitanPart& part) { return part.kind == TitanPartInfo::Shield && part.state == 0; });
+}
+
 // A spawned object whose tree holds the team's RCTitan object (0x005ab390).
 void GameWorld::registerTitan(uint32_t id, int controlPoint)
 {
@@ -1096,7 +1103,7 @@ std::vector<GameWorld::TitanInfo> GameWorld::titans() const
 		info.hitPoints = root.hitPoints;
 		info.maxHitPoints = root.maxHitPoints;
 		info.percent = titanPercent(root);
-		info.shield = info.percent > kMoveAbove;
+		info.shield = titanShieldUp(titan);
 		info.canMove = info.percent > kMoveAbove;
 		info.wreck = titan.wrecked;
 		info.radius = titan.radius;
@@ -3616,9 +3623,7 @@ void GameWorld::stepTitanHullKills()
 	if (!enemy) {
 		return;
 	}
-	const bool shieldUp = std::any_of(enemy->parts.begin(), enemy->parts.end(),
-		[](const TitanPart& part) { return part.kind == TitanPartInfo::Shield && part.state == 0; });
-	if (!shieldUp) {
+	if (!titanShieldUp(*enemy)) {
 		return;
 	}
 	const Body* vehicle = player.vehicle ? findBody(player.vehicle) : nullptr;

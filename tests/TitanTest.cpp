@@ -1483,10 +1483,10 @@ TEST(Titan_OuterShieldKillsEnemies)
 				if (!level.world->soldierPathClear(2, local(y + 0.25f), local(y))) { dome = y; break; }
 			}
 			CHECK(dome > 0);
-			if (shieldDown) {
-				level.world->setHitPoints(titan.object, 6e6f * 0.59f);
-				level.run(0.5f);
-			}
+			// The two sides of the forcefield's 61 %, the Titan still able to move (above 60 %) on both.
+			level.world->setHitPoints(titan.object, 6e6f * (shieldDown ? 0.605f : 0.615f));
+			level.run(0.5f);
+			CHECK(level.titan(1)->canMove);
 			int enemy = -1, own = -1;
 			for (const int team : {2, 1}) {
 				const int id = level.world->addPlayer("Walker", team, true);
@@ -1518,6 +1518,87 @@ TEST(Titan_OuterShieldKillsEnemies)
 			CHECK(o.alive);
 		}
 	}
+}
+
+// TitanInfo::shield is the forcefield itself, gone at 61 % of the hull and less (destroyOnParentDamageLevel) or by its
+// own armour, not the 60 % the Titan stops at; what keeps an enemy out goes with it: the soldiers' and the rounds'
+// faces and the death inside the hull (0x004bbf60's tail). Without a forcefield nothing does.
+TEST(Titan_ShieldIsItsForcefield)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	enum { Whole, OwnArmour, None };
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const int team : {1, 2}) {
+			for (const int field : {Whole, OwnArmour, None}) {
+				TitanLevel level(gameDir, "Suez_Canal", 48, false, mod);
+				CHECK(level.loaded);
+				if (!level.loaded) continue;
+				if (field == None) {
+					auto& children = level.templates.find(team == 1 ? "as_titan_playtest" : "eu_titan_playtest")->children();
+					const auto it = std::find_if(children.begin(), children.end(),
+						[&](const auto& c) { return c.name == (team == 1 ? "as_titan_forcefield" : "eu_forcefield"); });
+					CHECK(it != children.end());
+					if (it == children.end()) continue;
+					children.erase(it);
+				}
+				level.world->startRound();
+				level.run(0.1f);
+				const uint32_t titan = level.world->titanOf(team);
+				const auto part = [&] {
+					for (const auto& p : level.world->titanParts(team)) {
+						if (p.kind == game::GameWorld::TitanPartInfo::Shield) return p;
+					}
+					return game::GameWorld::TitanPartInfo {};
+				};
+				CHECK((part().id != 0) == (field != None));
+				const auto over = [&](float y) { return level.world->titanToWorld(titan, {0, y, -30}); };
+				const auto walks = [&](float y) { return level.world->soldierPathClear(3 - team, over(y + 0.25f), over(y)); };
+				float dome = 40; // the shield's top over the rear deck (the deck itself without one)
+				while (dome > 0 && walks(dome)) dome -= 0.25f;
+				CHECK(dome > 0);
+				const bool roundsAtFirst = level.world->lineOfSight(over(dome + 1), over(dome - 1));
+				if (field == OwnArmour) level.world->setHitPoints(part().id, 0);
+				// 3660000 of 6000000 is the 61 % itself: 0x00654d80 takes the part at its level too.
+				for (const float left : {6000000.0f, 3660600.0f, 3660000.0f, 3630000.0f, 3600600.0f, 3540000.0f}) {
+					level.world->setHitPoints(titan, left);
+					level.run(0.1f);
+					const int id = level.world->addPlayer("Boarder" + std::to_string(static_cast<int>(left)), 3 - team, true);
+					game::GameWorld::PlayerInfo info;
+					CHECK(level.world->spawnSoldier(id) && level.world->playerInfo(id, info));
+					// In the core room, whose shell is the hull the check takes: beside the core.
+					for (const auto& p : level.world->titanParts(team)) {
+						for (const float aside : {3.0f, 5.0f, 7.0f}) {
+							if (p.kind == game::GameWorld::TitanPartInfo::Core && level.world->enclosingTitan(id) != titan) {
+								CHECK(level.world->setSoldierPosition(info.soldier, p.position + physics::Vec3 {aside, 0.5f, 0}));
+							}
+						}
+					}
+					CHECK(level.world->enclosingTitan(id) == titan);
+					level.run(2.5f); // one player of 64 is asked a tick
+					CHECK(level.world->playerInfo(id, info));
+					const auto now = *level.titan(team);
+					const bool stands = field == Whole && left > 3660000.0f;
+					const bool walk = walks(dome), rounds = level.world->lineOfSight(over(dome + 1), over(dome - 1));
+					std::fprintf(stderr, "  %s team %d %s, hull %.4f %%: shield %d, moves %d, walks through %d, rounds through %d, alive inside %d\n", mod,
+						team, field == Whole ? "forcefield" : field == None ? "no forcefield" : "forcefield shot out", now.percent, now.shield,
+						now.canMove, walk, rounds, info.alive);
+					CHECK(now.shield == stands);
+					CHECK(now.canMove == (left > 3600000.0f));
+					CHECK(info.alive == !stands);
+					if (field != None) {
+						CHECK((part().id != 0 && !part().wreck) == stands);
+						CHECK(walk == !stands);
+						CHECK(rounds == !stands && !roundsAtFirst);
+					}
+				}
+			}
+		}
+	}
+	// The shipped one without: Wake's EU Titan (its forcefield is a rem line), the PAC's beside it with one.
+	TitanLevel wake(gameDir, "Wake_Island_2142", 64, true, nullptr, false, nullptr, "gpm_ca");
+	CHECK(wake.loaded && wake.titan(1) && wake.titan(1)->shield && wake.titan(2) && !wake.titan(2)->shield);
 }
 
 // A walker's leg sphere reaches below its hull box. That additional

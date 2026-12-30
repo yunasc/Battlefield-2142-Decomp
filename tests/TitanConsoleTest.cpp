@@ -50,7 +50,7 @@ Outcome shootConsole(const char* gameDir, const char* label, const physics::Vec3
 	CHECK(found != nullptr);
 	if (!found) return out;
 	const uint32_t titan = found->object;
-	world.setHitPoints(titan, found->maxHitPoints * 0.59f); // the outer shield down
+	world.setHitPoints(titan, found->maxHitPoints * 0.605f); // the outer shield down (61 %), the Titan not yet stopped (60 %)
 	level.run(1);
 	CHECK(level.titan(2) && !level.titan(2)->shield);
 	uint32_t console = 0;

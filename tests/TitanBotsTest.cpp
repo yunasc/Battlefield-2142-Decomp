@@ -432,7 +432,7 @@ TEST(Titan_BotRiderWaitsForItsPod)
 
 // The same with the enemy's shield down, over its deck: riders who spawn into the transport there (a mobile spawn
 // point), with less than a second to the next exit press, and one whose second ends within a press.
-TEST(Titan_BotSpawnedOverTheEnemyDeckWaitsForItsPod)
+static void ridersDropOverTheEnemyDeck(float share, bool underWay)
 {
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
 	if (!gameDir) return;
@@ -462,11 +462,22 @@ TEST(Titan_BotSpawnedOverTheEnemyDeckWaitsForItsPod)
 		struct Rider { int id = -1; float satAt = 0, outAt = -1; bool pod = false, aboard = false; };
 		struct Flight { uint32_t transport = 0; int first = -1; std::vector<Rider> riders; };
 		std::map<int, Flight> flights;
+		std::map<int, physics::Vec3> start;
 		for (int team : {1, 2}) {
 			const auto* titan = level.titan(team);
 			CHECK(titan != nullptr);
 			if (!titan) continue;
-			level.world->setHitPoints(titan->object, titan->maxHitPoints * 0.59f);
+			level.world->setHitPoints(titan->object, titan->maxHitPoints * share);
+			if (underWay) {
+				bool sent = false;
+				for (int i = 0; i < 16 && !sent; ++i) {
+					const float turn = 6.2832f * i / 16;
+					sent = level.world->moveTitan(team, titan->position.x + 120 * std::sin(turn), titan->position.z + 120 * std::cos(turn))
+						== game::GameWorld::TitanMove::Accepted;
+				}
+				CHECK(sent);
+			}
+			start[team] = titan->position;
 			Flight& flight = flights[team];
 			for (const auto& v : level.world->vehicleList()) {
 				world::Object* object = level.objects.find(v.object);
@@ -530,6 +541,73 @@ TEST(Titan_BotSpawnedOverTheEnemyDeckWaitsForItsPod)
 				CHECK(rider.outAt - rider.satAt > 0.98f && rider.outAt - rider.satAt < 2.2f);
 				CHECK(rider.pod);
 				CHECK(rider.aboard);
+			}
+			const float moved = std::sqrt(physics::lengthSquared(level.titan(team)->position - start[team]));
+			std::fprintf(stderr, "  %s team %d: its Titan %.0f m on\n", mod, team, moved);
+			CHECK(!underWay || moved > 20);
+		}
+	}
+}
+TEST(Titan_BotSpawnedOverTheEnemyDeckWaitsForItsPod) { ridersDropOverTheEnemyDeck(0.59f, false); }
+// Between 61 % and 60 % the forcefield is gone and the Titan can still move.
+TEST(Titan_BotsBoardAMovingTitanOnceItsForcefieldIsGone) { ridersDropOverTheEnemyDeck(0.605f, true); }
+
+// A deck transport's pilot sets out for the enemy's deck when that Titan's forcefield goes (61 % of the hull), not one
+// missile later at the 60 % the Titan stops at, and not before; with the grids made on the workers too.
+TEST(Titan_BotsBoardWithTheForcefieldNotTheMove)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const bool async : {false, true}) {
+			TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, mod);
+			CHECK(level.loaded);
+			if (!level.loaded) continue;
+			game::BotSettings settings;
+			loadAircraftAi(level, settings);
+			const bool enhanced = true;
+			settings.enhanced = &enhanced;
+			settings.botTitan = &enhanced;
+			settings.botAsyncPaths = &async;
+			game::BotManager bots(*level.world, settings);
+			std::map<int, int> pilots, early;
+			std::map<int, float> late;
+			for (int team : {1, 2}) {
+				const uint32_t titan = level.world->titanOf(team);
+				level.world->setHitPoints(titan, 6e6f * 0.615f);
+				for (const auto& v : level.world->vehicleList()) {
+					world::Object* object = level.objects.find(v.object);
+					const std::string name = object && object->objectTemplate() ? object->objectTemplate()->name() : std::string();
+					const physics::Vec3 local = level.world->titanToLocal(titan, v.position);
+					if ((name != "as_at_spawn" && name != "eu_at_spawn") || pilots.count(team) || std::abs(local.x) > 40 || std::abs(local.z) > 100
+						|| std::abs(local.y) > 30) continue;
+					object->setTeam(team);
+					pilots[team] = level.world->addPlayer("Pilot" + std::to_string(team), team, true);
+					level.world->setSpawnVehicle(pilots[team], v.object);
+					CHECK(level.world->spawnSoldier(pilots[team]));
+				}
+			}
+			CHECK(pilots.size() == 2);
+			float fellAt = -1, now = 0;
+			level.afterTick = [&] {
+				bots.update(1 / 30.0f);
+				now += 1 / 30.0f;
+				for (const auto& [team, id] : pilots) {
+					if (bots.behaviour(id) != "TitanFly") continue;
+					early[team] += fellAt < 0;
+					if (fellAt >= 0) late.emplace(team, now - fellAt);
+				}
+			};
+			level.run(5);
+			for (int team : {1, 2}) level.world->setHitPoints(level.world->titanOf(team), 6e6f * 0.605f);
+			fellAt = now;
+			level.run(5);
+			for (int team : {1, 2}) {
+				std::fprintf(stderr, "  %s team %d async %d: boarding flight %d ticks before the forcefield went, %.2f s after\n", mod, team, async,
+					early[team], late.count(team) ? late[team] : -1.0f);
+				CHECK(early[team] == 0);
+				CHECK(late.count(team) && late[team] < 3);
 			}
 		}
 	}
@@ -862,6 +940,9 @@ TEST(Titan_BotsDeployEmptyDeckTransport)
 					const auto* enemy = level.titan(3 - team);
 					if (enemy) {
 						level.world->setHitPoints(enemy->object, enemy->maxHitPoints);
+						for (const auto& part : level.world->titanParts(3 - team)) {
+							if (part.kind == game::GameWorld::TitanPartInfo::Shield) level.world->setHitPoints(part.id, part.maxHitPoints);
+						}
 						flight.shieldRestored = true;
 					}
 				}
