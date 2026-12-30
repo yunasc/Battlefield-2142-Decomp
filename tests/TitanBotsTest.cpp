@@ -3337,3 +3337,88 @@ TEST(Titan_BotApcDriverReachesItsLaunchPlace)
 		}
 	}
 }
+
+// enhanced.botTitan: a boarder beside a pod APC no pod can leave yet (a person at the wheel, some 220 m from the
+// enemy's Titan) gets in once and waits: while the APC moves he keeps his seat, once it has stood a while he gets out
+// and leaves it alone, not in and out several times a second. An APC near its end he leaves at once. To one parked at
+// a launch place he walks all the way, from inside his squad's order's 80 m, and launches.
+TEST(Titan_BotBoarderWaitsInApcOnItsWay)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	enum Case { Stands, Moves, Burns, Ready };
+	for (const int team : {1, 2}) {
+		for (const Case what : {Stands, Moves, Burns, Ready}) {
+			SuezBots suez(gameDir, true, "mods/Project_Remaster_v17_Final", 3 - team, {296, 152.36f, 64});
+			if (!suez.level.loaded || !suez.vehicleMesh) return;
+			auto& world = *suez.level.world;
+			int driver = -1;
+			const physics::Vec3 at = what == Ready ? physics::Vec3 {274, 0, -43} : physics::Vec3 {254, 0, -182};
+			const uint32_t apc = podApc(suez, team, at.x, at.z, false, driver);
+			if (!apc) return;
+			// A person at the gun too: the boarder's is a pod seat.
+			const int gunner = world.addPlayer("Gunner", team, false);
+			world.setSpawnVehicle(gunner, apc);
+			game::GameWorld::PlayerInfo second;
+			CHECK(world.spawnSoldier(gunner) && world.playerInfo(gunner, second) && second.vehicle == apc && second.seat == 1);
+			const int id = world.addPlayer("Boarder", team, true);
+			CHECK(world.joinAiSquad(id) != 0);
+			game::GameWorld::PlayerInfo info;
+			CHECK(world.spawnSoldier(id) && world.playerInfo(id, info));
+			const float off = what == Ready ? 78.0f : 5.0f; // 75 m is as far as BBChange itself looks for a vehicle
+			CHECK(world.setSoldierPosition(info.soldier, {at.x, world.terrainHeight(at.x, at.z - off) + 1, at.z - off}));
+			// Enemies he knows of: his own weapon is then worth more to him than a pod seat, and he wants out again.
+			std::vector<int> foes;
+			for (int i = 0; i < 4 && what != Ready; ++i) {
+				foes.push_back(world.addPlayer("Foe" + std::to_string(i), 3 - team, false));
+				game::GameWorld::PlayerInfo foe;
+				CHECK(world.spawnSoldier(foes.back()) && world.playerInfo(foes.back(), foe));
+				const float x = at.x + (i % 2 ? 20 : -20), z = at.z + (i / 2 ? 20 : -20);
+				CHECK(world.setSoldierPosition(foe.soldier, {x, world.terrainHeight(x, z) + 1, z}));
+			}
+			int in = 0, out = 0, seated = 0, moving = 0, ticks = 0, orders = 0;
+			float inAt = -1, outAt = -1, burntAt = -1;
+			bool was = false, pod = false;
+			suez.level.afterTick = [&] {
+				suez.bots->update(1 / 30.0f);
+				const float now = ++ticks / 30.0f;
+				if (!world.playerInfo(id, info)) return;
+				world.setHitPoints(info.soldier, 100);
+				for (const int foe : foes) {
+					game::GameWorld::PlayerInfo enemy;
+					if (world.playerInfo(foe, enemy)) world.setHitPoints(enemy.soldier, 100);
+				}
+				const auto* order = suez.bots->squadOrder(team, info.squad);
+				orders += order && order->radius == 80;
+				pod = pod || world.ridingPod(id);
+				const bool is = info.vehicle == apc;
+				in += is && !was;
+				out += was && !is;
+				inAt = is && inAt < 0 ? now : inAt;
+				outAt = was && !is && outAt < 0 ? now : outAt;
+				was = is;
+				seated += is;
+				if (what == Moves && inAt >= 0) {
+					game::SoldierInput drive;
+					drive.throttle = std::fmod(now, 6.0f) < 3 ? 0.7f : -0.7f; // to and fro
+					world.setInput(driver, drive);
+					for (const auto& v : world.vehicleList()) moving += v.object == apc && physics::lengthSquared(v.velocity) > 1;
+				}
+				if (what == Burns && inAt >= 0 && now > inAt + 3) {
+					burntAt = burntAt < 0 ? now : burntAt;
+					world.setHitPoints(apc, 300); // of 1200, under the vehicle floor
+				}
+			};
+			suez.level.runUntil(what == Ready ? 60 : 40, [&] { return pod; });
+			static const char* names[] = {"stands", "moves", "burns", "ready"};
+			std::fprintf(stderr, "  team %d, %s: in %d times, first at %.1f s, first out at %.1f s, %.1f s seated, %.1f s under way, pod %d, orders %.1f s of %.1f\n",
+				team, names[what], in, inAt, outAt, seated / 30.0f, moving / 30.0f, pod, orders / 30.0f, ticks / 30.0f);
+			CHECK(in >= 1 && in <= 2);
+			if (what == Stands) CHECK(out >= 1 && outAt - inAt > 5 && outAt - inAt < 20);
+			if (what == Moves) CHECK(out == 0 && moving > 20 * 30);
+			if (what == Burns) CHECK(out >= 1 && burntAt > 0 && outAt >= burntAt && outAt - burntAt < 3);
+			CHECK(pod == (what == Ready));
+		}
+	}
+}

@@ -1494,6 +1494,8 @@ private:
 		bool groundSelfOn = false, groundGoalOn = false;
 		uint32_t titanRide = 0;   // the vehicle with a free pod seat a boarder on foot walks to, looked for at titanRideAt
 		float titanRideAt = -1e9f;
+		uint32_t titanRideIn = 0; // the APC a boarder rides in, since when, and when it last moved (titanRideWaits)
+		float titanRideSince = 0, titanRideMoved = 0;
 		physics::Vec3 titanAt;    // BotsTitan.cpp: where it last made a metre's way (in its Titan's frame), and when
 		float titanAtTime = 0;
 		float titanCutOffSince = -1; // aboard its own Titan off the grid or with no way to a whole part: since when
@@ -2446,7 +2448,9 @@ private:
 	void useFlareOnLock(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input);
 	bool titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds);
 	bool titanRepair(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds, const GameWorld::TitanInfo& titan);
+	bool titanRideWaits(Bot& bot, const GameWorld::PlayerInfo& self);
 	bool titanPodReady(const GameWorld::PlayerInfo& self, physics::Vec3* spot = nullptr);
+	bool titanPodReadyAt(const physics::Vec3& at, uint32_t vehicle, int team, physics::Vec3* spot = nullptr);
 	bool titanPodGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal);
 	bool titanPod(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds);
 	bool podLanding(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& spot, const physics::Vec3* launcher = nullptr);

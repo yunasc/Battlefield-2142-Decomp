@@ -14623,7 +14623,10 @@ ground AI. Boarders stop to fire for at most 6 s, then walk on for 4 s,
 so an unreachable defender cannot hold them. A boarder shoots at a console or
 the core once its own way there is clear (its cell was judged from the
 middle: else it goes on to there), its look is within 2 degrees of it and it
-has slowed under 1 m/s. While enemies are aboard, bots
+has slowed under 1 m/s. On the ground a boarder in the pod seat of an APC that
+no pod can leave yet keeps it while the APC moves (up to 2 minutes) and for
+12 s where it stands (`titanRideWaits`); out on foot he doesn't get into it
+again for 30 s, unless a pod can leave it by then. While enemies are aboard, bots
 without a Titan role respawn on their own Titan until there are two
 defenders on foot aboard for each boarder. This is native enhanced AI, not
 retail parity.

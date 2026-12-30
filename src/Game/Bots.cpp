@@ -5140,6 +5140,10 @@ float BotManager::moveUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float
 		}
 		return u * weight;
 	}
+	const bool rideGoal = !self.vehicle && bot.titanRide && m_time - bot.titanRideAt < 3
+		&& std::any_of(m_vehicles.begin(), m_vehicles.end(), [&](const GameWorld::VehicleInfo& v) {
+			return v.object == bot.titanRide && horizontal2(v.position - bot.goal) < 4;
+		});
 	ai::GoalArea area;
 	float radius = 0;
 	if (bot.goalOrder >= 0) {
@@ -5152,6 +5156,8 @@ float BotManager::moveUrgency(Bot& bot, const GameWorld::PlayerInfo& self, float
 		}
 	} else if (self.driving && bot.titanPodGoalSet && horizontal2(bot.goal - bot.titanPodGoal) < 0.01f) {
 		// enhanced.botTitan (not retail): a launch place of its own; the squad's order, and its reach, lie elsewhere.
+	} else if (rideGoal) {
+		radius = 5; // titanRide presses within 6 m of the APC's middle
 	} else if (const GameWorld::SquadOrder* order = self.squad ? squadOrder(self.team, self.squad) : nullptr) {
 		radius = order->radius;
 	}
@@ -5716,6 +5722,7 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 	bool inStrike = false;
 	float leave = 0;
 	physics::Vec3 from = self.position;
+	const bool waits = titanRideWaits(bot, self); // enhanced.botTitan
 	if (self.vehicle) {
 		// In a vehicle (0x1006c520 with the bot's object not a soldier). The
 		// driver's current value is 2 x its seat's (250 with others aboard);
@@ -5880,6 +5887,10 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 				chosenDistance = std::sqrt(physics::lengthSquared(vehicle.position - from));
 			}
 		}
+	}
+	if (waits && chosenSeat < 0 && current >= 0.001f && !inStrike && !bailOut && healthOf(self.vehicle) > kVehicleFloor + 0.1f) {
+		chosen = self.vehicle; // another seat of it, or out of danger, it goes as ever
+		chosenSeat = self.seat;
 	}
 	if (self.vehicle) {
 		// The way out chosen with the bot's object (its vehicle) at or under

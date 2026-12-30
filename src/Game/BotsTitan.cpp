@@ -1476,12 +1476,17 @@ bool BotManager::titanPodReady(const GameWorld::PlayerInfo& self, physics::Vec3*
 	if (!m_settings.titanPlay() || m_world.gameMode() != "gpm_ti" || !self.vehicle || m_world.isTitan(self.vehicle)) {
 		return false;
 	}
+	return titanPodReadyAt(self.position, self.vehicle, self.team, spot);
+}
+
+bool BotManager::titanPodReadyAt(const physics::Vec3& at, uint32_t vehicle, int team, physics::Vec3* spot)
+{
 	physics::Vec3 nearest;
 	spot = spot ? spot : &nearest;
-	const std::vector<physics::Vec3> spots = titanLandingSpots(3 - self.team, self.team);
+	const std::vector<physics::Vec3> spots = titanLandingSpots(3 - team, team);
 	float best = 1e9f;
 	for (const physics::Vec3& s : spots) {
-		const float d = horizontal(s - self.position);
+		const float d = horizontal(s - at);
 		if (d < best) {
 			best = d;
 			if (spot) {
@@ -1489,11 +1494,11 @@ bool BotManager::titanPodReady(const GameWorld::PlayerInfo& self, physics::Vec3*
 			}
 		}
 	}
-	if (spot && self.position.y > spot->y + 8) {
+	if (spot && at.y > spot->y + 8) {
 		return best <= 40; // from the air (a transport's seat): the pod only falls
 	}
 	return best >= 25 && best <= 130
-		&& m_world.lineOfSight(self.position + physics::Vec3 {0, 4, 0}, self.position + physics::Vec3 {0, 300, 0}, self.vehicle);
+		&& m_world.lineOfSight(at + physics::Vec3 {0, 4, 0}, at + physics::Vec3 {0, 300, 0}, vehicle);
 }
 
 bool BotManager::titanPodGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal)
@@ -1794,6 +1799,14 @@ bool BotManager::titanPod(Bot& bot, const GameWorld::PlayerInfo& self, SoldierIn
 	}
 	if (!self.vehicle) {
 		bot.titanSortie = 0;
+	}
+	if (bot.titanRideIn && bot.titanRideIn != self.vehicle) {
+		if (!self.vehicle) { // out of the APC on foot, not in a pod: not back in for 30 s
+			bot.abandonedVehicle = bot.titanRideIn;
+			bot.abandonedAt = m_time;
+			bot.titanRide = 0;
+		}
+		bot.titanRideIn = 0;
 	}
 	if (!m_settings.titanPlay() || m_world.gameMode() != "gpm_ti" || !self.vehicle) {
 		return false;
@@ -2563,7 +2576,8 @@ float BotManager::titanLayer(const Bot& bot, const GameWorld::PlayerInfo& self)
 
 // A boarder on foot on the ground: to a vehicle within 120 m with a free
 // pod seat, its own team's or no one's (an APC left beside the enemy's
-// Titan, whoever brought it; one a teammate drives within 40 m).
+// Titan, whoever brought it; one a teammate drives within 40 m). One he
+// got out of on foot only where a pod can leave it, for 30 s.
 bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal)
 {
 	if (self.vehicle || titanRole(self) != 1) {
@@ -2595,7 +2609,9 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 			for (const physics::Vec3& sp : spots) {
 				toSpot = std::min(toSpot, horizontal(sp - v.position));
 			}
-			if (seat && ((toSpot >= 25 && toSpot <= 130) || (!v.driverFree && d < 40))) {
+			const bool left = v.object == bot.abandonedVehicle && m_time - bot.abandonedAt < 30;
+			if (seat && ((!left && (v.driverFree ? toSpot >= 25 && toSpot <= 130 : d < 40))
+				|| (toSpot <= 130 && titanPodReadyAt(v.position, v.object, self.team)))) {
 				best = d;
 				bot.titanRide = v.object;
 			}
@@ -2621,6 +2637,32 @@ void BotManager::titanRide(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 			input.use = !bot.usedLast;
 		}
 	}
+}
+
+// A boarder in an APC's pod seat with no pod to launch yet: whether he keeps the seat, though his own weapon may be
+// worth more to him (changeUrgency), or he and titanRide would take him out and in again three times a second. While
+// the APC moves, up to 2 minutes; 12 s where it stands (its driver's longest wait for riders, titanPodGoal).
+bool BotManager::titanRideWaits(Bot& bot, const GameWorld::PlayerInfo& self)
+{
+	if (!m_settings.titanPlay() || m_world.gameMode() != "gpm_ti" || !self.vehicle || self.driving || m_world.isTitan(self.vehicle)
+		|| titanRole(self) != 1) {
+		return false;
+	}
+	const std::vector<GameWorld::TitanInfo> titans = m_world.titans();
+	const GameWorld::TitanInfo* enemy = titanOf(titans, 3 - self.team);
+	const std::vector<GameWorld::SeatLayout> seats = m_world.vehicleSeats(self.vehicle);
+	if (!enemy || enemy->shield || std::none_of(seats.begin(), seats.end(), podSeat)) {
+		return false;
+	}
+	if (bot.titanRideIn != self.vehicle) {
+		bot.titanRideIn = self.vehicle;
+		bot.titanRideSince = bot.titanRideMoved = m_time;
+	}
+	if (physics::lengthSquared(self.velocity) > 1) {
+		bot.titanRideMoved = m_time;
+	}
+	return self.seat >= 0 && static_cast<size_t>(self.seat) < seats.size() && podSeat(seats[static_cast<size_t>(self.seat)])
+		&& m_time - bot.titanRideMoved < 12 && m_time - bot.titanRideSince < 120;
 }
 
 const std::vector<physics::Vec3>& BotManager::wayToVehicleMesh(const physics::Vec3& from, uint32_t ignore)
