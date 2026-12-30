@@ -13,6 +13,8 @@ EVENTS = {
     "damage": {"hit", "death"},
     "ai.combat": {"target", "shot"},
     "spawn": {"join", "left", "soldier", "vehicle"},
+    "ai.anti_air": {"engage", "shot", "exposed", "launch"},
+    "ai.bail_out": {"decision", "ended"},
 }
 CATEGORIES = tuple(EVENTS)
 OWN = {"control_point", "start", "end", "incomplete"}  # the recording's own, after its begin
@@ -108,7 +110,7 @@ def check(path, conditions, ended):
             continue
         if record["e"] == "begin":
             expected = {"categories": ordered["categories"], "every": ordered["every"], "filter": ordered["filter"] or None,
-                        "size": scenario["size"], "enhanced": scenario["enhanced"],
+                        "size": scenario["size"], "enhanced": scenario["enhanced"], "disabled": scenario.get("disable"),
                         **{name: conditions[name] for name in ("world_seed", "ai_seed", "spawn_seed")}}
             for name, value in expected.items():
                 if record.get(name) != value:

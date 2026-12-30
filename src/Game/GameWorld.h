@@ -3018,8 +3018,24 @@ public:
 	uint32_t ticks() const { return m_ticks; } // the engine's tick count (0x00666090)
 	// What the round does is written there from now on (Telemetry.h; null: nowhere).
 	// It must outlive the world or be taken away again. Only for a local round.
-	void setTelemetry(telemetry::Recorder* recorder) { m_telemetry = recorder; }
+	void setTelemetry(telemetry::Recorder* recorder)
+	{
+		m_telemetry = recorder;
+		m_followedBots.clear();
+	}
 	telemetry::Recorder* recorder() const { return m_telemetry; }
+	// What a bot is about, set by the BotManager while it records: what comes of
+	// it is written where it happens, not at the bots' next look.
+	struct FollowedBot {
+		uint32_t airTarget = 0; // the enemy aircraft it is at (ai.anti_air), 0 none
+		uint32_t danger = 0;    // the vehicle it is in danger in (ai.bail_out), 0 none
+		uint32_t dangerSince = 0;
+		int dangerDecisions = 0;
+		int team = 0;
+		std::string type; // the vehicle's
+	};
+	FollowedBot& followedBot(int player) { return m_followedBots[player]; }
+	void endDanger(int player, const char* why); // nothing when it is in none
 	// The Titan's armoured parts (its tree's templates with armour below the
 	// root): consoles, the core and its doors, the guns, the forcefield.
 	struct TitanPartInfo {
@@ -4683,7 +4699,7 @@ private:
 	// The shot of a lock-on weapon (0x005e1ee0); with the weapon's
 	// target.notifyProjectileOnLostTarget the round is kept (its serial,
 	// the component's +0x50) for the lock's loss to free (stepWeaponLock).
-	void launchLocked(Projectile& projectile, Player& player);
+	void launchLocked(Projectile& projectile, Player& player, const std::string& weapon); // `weapon`: the one that fired
 	// Where a round's seek target lies (the seek's target object's
 	// position, 0x60: a vehicle's MagneticObject for a magnet, the bait
 	// round); false without one.
@@ -5277,6 +5293,7 @@ private:
 	uint32_t m_ticks = 0; // the engine's tick count (0x00666090: DAT_00a7d1f8)
 	// The telemetry's hooks (GameWorldTelemetry.cpp), called only while recording.
 	telemetry::Recorder* m_telemetry = nullptr;
+	std::map<int, FollowedBot> m_followedBots; // empty unless recording
 	bool recording(telemetry::Category category) const { return m_telemetry && m_telemetry->on(category); }
 	struct RecordedVehicle {
 		std::string type;
@@ -5292,6 +5309,7 @@ private:
 	// `object`: what bears the armour; `part`: the armoured part of it, if it has its own.
 	void recordHit(uint32_t object, const world::ObjectTemplate* part, float before, float after, int attacker,
 		const telemetry::DamageCause& cause);
+	void recordLaunch(const Player& player, const Projectile& round, const std::string& weapon); // a heat seeker's
 	void recordDeath(const Player& victim, const Player* attacker);
 	// enter, seat (another one of the same vehicle, from `from`) or leave.
 	void recordSeat(const char* event, const Player& player, uint32_t vehicle, int seat, int from, const char* why);
@@ -5300,8 +5318,12 @@ private:
 		if (player.vehicle && recording(telemetry::Category::Vehicle)) {
 			recordSeat("leave", player, player.vehicle, player.seat, -1, why);
 		}
+		if (player.vehicle && recording(telemetry::Category::AiBailOut)) {
+			endDanger(player.id, "left"); // kill() has ended a victim's
+		}
 	}
 	void recordShot(const Player& player, const std::string& weapon, bool gadget);
+	void recordAirShot(const Player& player, const std::string& weapon);
 	// The launchers of the objects thrown or set down (the projectile
 	// interface's +0x1c8, 0x005b48b0), by object; read when its body is made.
 	struct MeshLaunch {

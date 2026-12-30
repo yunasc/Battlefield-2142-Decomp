@@ -34,6 +34,22 @@ TEST(SimulationReport_StartLine)
 		"\"skill\":0.85,\"play\":2,\"enhanced\":false,\"load_ms\":1234.5}");
 }
 
+TEST(SimulationReport_DisabledIsStrictAndSaid)
+{
+	const auto areas = simreport::parseDisabled("synthetic_areas"), goal = simreport::parseDisabled("nearest_flag_goal");
+	CHECK(areas && areas->syntheticAreas && !areas->nearestFlagGoal);
+	CHECK(goal && !goal->syntheticAreas && goal->nearestFlagGoal);
+	const auto both = simreport::parseDisabled("nearest_flag_goal,synthetic_areas");
+	CHECK(both && both->text() == "synthetic_areas,nearest_flag_goal"); // in one order
+	for (const char* bad : {"", ",", "synthetic_areas,", "areas", "synthetic_areas nearest_flag_goal", "Synthetic_areas", "0"}) {
+		CHECK(!simreport::parseDisabled(bad));
+	}
+	simreport::Start start;
+	CHECK(!simreport::Disabled {}.any() && simreport::startLine(start).find("disabled") == std::string::npos);
+	start.disabled = goal->text();
+	CHECK(simreport::startLine(start).find("\"enhanced\":false,\"disabled\":\"nearest_flag_goal\",\"load_ms\"") != std::string::npos);
+}
+
 TEST(SimulationReport_EndLine)
 {
 	simreport::End end;

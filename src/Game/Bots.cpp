@@ -3164,7 +3164,7 @@ void BotManager::updateGoal(Bot& bot, const GameWorld::PlayerInfo& self)
 				}
 			}
 		}
-		if (!hasOrder) {
+		if (!hasOrder && m_settings.nearestFlagGoal) {
 			for (int pass = 0; pass < 2 && !hasOrder; ++pass) {
 				for (const GameWorld::ControlPointInfo& point : points) {
 					if ((pass == 0) == (point.team == self.team)) {
@@ -3565,6 +3565,9 @@ void BotManager::think(Bot& bot, const GameWorld::PlayerInfo& self, const std::v
 	const bool planDone = bot.arbitration.replan;
 	const int running = ai::arbitrate(bot.arbitration, defaultIndex);
 	bot.behaviour = running >= 0 ? setup.behaviours[static_cast<size_t>(running)].name : setup.defaultBehaviour;
+	if (bot.bailOut) {
+		recordBailOut(bot, self, setup, running);
+	}
 	const bool wasIdle = bot.pattern.rfind("BBPIdle", 0) == 0;
 	bot.pattern = running >= 0 ? setup.behaviours[static_cast<size_t>(running)].pattern : std::string();
 	if (const bool idle = bot.pattern.rfind("BBPIdle", 0) == 0; idle != wasIdle) {
@@ -5708,6 +5711,8 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 	int otherSeat = -1;
 	float chosenDistance = 0;
 	bool weighOthers = true;
+	bool inStrike = false;
+	float leave = 0;
 	physics::Vec3 from = self.position;
 	if (self.vehicle) {
 		// In a vehicle (0x1006c520 with the bot's object not a soldier). The
@@ -5734,7 +5739,7 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 		// 0x1006c759): the way out at 10000, and no other vehicle weighed.
 		float struck = -1;
 		int strikeSide = 0;
-		bool inStrike = strikeSpotHit(self.team, own->position, strikeSide, &struck) && struck > 4.0f;
+		inStrike = strikeSpotHit(self.team, own->position, strikeSide, &struck) && struck > 4.0f;
 		const std::vector<int> occupants = m_world.vehicleOccupants(own->object);
 		const int aboard = static_cast<int>(std::count_if(occupants.begin(), occupants.end(), [](int p) { return p >= 0; }));
 		const bool driving = self.seat == 0;
@@ -5784,7 +5789,7 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 				}
 			}
 		}
-		float leave = seatValue(bot, self, 0, 0, false);
+		leave = seatValue(bot, self, 0, 0, false);
 		if (bailOut) {
 			leave *= bailOut->modifier * 100;
 			if (objectTypes & kITAir) {
@@ -5882,6 +5887,13 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 		// 0, the AI's channel 7, TCVehicle).
 		if (chosenSeat == -2 && healthOf(self.vehicle) <= kVehicleFloor + 0.1f) {
 			sendRadioNow(bot, self, 0, 7);
+		}
+		if (recording(telemetry::Category::AiBailOut)) {
+			const float health = healthOf(self.vehicle);
+			const std::vector<int> occupants = m_world.vehicleOccupants(self.vehicle);
+			bot.bailOut = Bot::BailOutChoice {health <= kVehicleFloor + 0.1f, inStrike, bailOut != nullptr, health, leave, current,
+				static_cast<int>(std::count_if(occupants.begin(), occupants.end(), [](int p) { return p >= 0; })),
+				chosenSeat == -2 ? "out" : chosenSeat == -1 ? "vehicle" : chosenSeat == self.seat || best <= 0 ? "stay" : "seat"};
 		}
 		if ((chosen == self.vehicle && chosenSeat == self.seat) || best <= 0) {
 			return 0;
@@ -7730,26 +7742,27 @@ bool zoomStatementPress(bool moving, bool zoomed, bool ready)
 // laser-guided weapon, 3 otherwise (NOT 0x100d9d90, its 0x100d9e00:
 // cos(angle) under the bound; DAT_101275c0 is pi/180, DAT_101275e0 5).
 // `look` and `toTarget` are unit vectors (the bot's look, to the aim).
-bool BotManager::guidedFire(const Bot& bot, const GameWorld::PlayerInfo& self, const WeaponAi& weapon, int guidance,
+const char* BotManager::guidedRefusal(const Bot& bot, const GameWorld::PlayerInfo& self, const WeaponAi& weapon, int guidance,
 	const Known& known, bool inSight, const physics::Vec3& look, const physics::Vec3& toTarget) const
 {
 	const float memory = std::sqrt(physics::lengthSquared(known.position - self.position));
 	const bool inView = weapon.type == WeaponAi::TitanWeapon || inSight;
 	const bool inBand = memory >= 0.9f * weapon.minRange && memory <= 1.1f * weapon.maxRange;
 	if (!inView || !(inBand || bot.orderMove)) {
-		return false; // the order spot's memo opens the band (OR 0x100cf1b0)
+		// the order spot's memo opens the band (OR 0x100cf1b0)
+		return !inView ? "not_in_sight" : memory < 0.9f * weapon.minRange ? "too_near" : "too_far";
 	}
 	if (self.inHandSlot != bot.weaponSlot) {
-		return false;
+		return "weapon_not_in_hand";
 	}
 	if (guidance == 1 || guidance == 2) {
 		const GameWorld::WeaponLockInfo lock = m_world.weaponLock(self.id);
 		if (lock.target == 0 || lock.state != 2) {
-			return false;
+			return lock.target == 0 ? "no_lock" : "lock_tracking";
 		}
 	}
 	const float bound = (guidance == 2 ? 5.0f : 3.0f) * 0.017453292f;
-	return physics::dot(look, toTarget) >= std::cos(bound);
+	return physics::dot(look, toTarget) >= std::cos(bound) ? nullptr : "off_aim";
 }
 
 // BBPFireInfantery's plan (0x1007cf10, 0x100795a0): the chosen weapon in
@@ -7794,6 +7807,12 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	if (known == bot.known.end()) {
 		return;
 	}
+	const bool noted = recording(telemetry::Category::AiAntiAir);
+	const auto noteGate = [&](const char* why) {
+		if (noted) {
+			bot.gate = {why, target.vehicle, m_world.ticks()};
+		}
+	};
 	// The plan tells the bot's squad of its target (0x100795a0 ->
 	// 0x10089b70 -> 0x100c1ce0): each squadmate's memory gets it (0x100ed2c0,
 	// not as the seer: a new item is flagged 8, known from others).
@@ -7860,6 +7879,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 						input.toggleWeapon = !bot.seatSelectTap;
 					}
 					bot.seatSelectTap = !bot.seatSelectTap; // a press, then a release
+					noteGate("weapon_not_in_hand");
 					return;
 				}
 			} else {
@@ -7871,6 +7891,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	} else {
 		weaponTemplate = weaponName(self, bot.weaponSlot);
 		if (self.inHandSlot != bot.weaponSlot) {
+			noteGate("weapon_not_in_hand");
 			input.selectItem = bot.weaponSlot;
 			return;
 		}
@@ -8130,8 +8151,13 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		|| (objectDistance >= 0.9f * nearLimit && (farLimit <= 0 || objectDistance <= 1.1f * farLimit));
 	bool ready = m_time >= bot.triggerAt && onTarget && !blocked && poseSettled && (inSight || explosivePlan)
 		&& !bot.heatStop && (!explosivePlan || explosiveOk) && inReach;
+	const char* refusal = nullptr; // only the telemetry's
 	if (guidedPlan) {
-		ready = guidedFire(bot, self, weapon, guidance, *known, inSight, cur, wantDir);
+		refusal = guidedRefusal(bot, self, weapon, guidance, *known, inSight, cur, wantDir);
+		ready = !refusal;
+	} else if (!ready && noted) {
+		refusal = !inSight && !explosivePlan ? "not_in_sight" : !inReach ? (objectDistance < 0.9f * nearLimit ? "too_near" : "too_far")
+			: bot.heatStop ? "overheated" : !explosiveOk ? "blast" : !lobReach ? "too_far" : !onTarget ? "off_aim" : blocked ? "mate_in_line" : !poseSettled ? "pose" : "waiting";
 	}
 	// Trigger (taps) or TriggerContinously (holds) (0x100777a0): held only
 	// when the weapon's fire mode (aiWeapon slot 0x104 -> BF2142.exe
@@ -8171,6 +8197,7 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	if (!self.vehicle && self.roundsInMag == 0) {
 		input.fire = false;
 		input.reload = !bot.reloadedLast;
+		refusal = "no_rounds";
 	}
 	// A gun of a seat: the vehicle plan (0x100795a0) built while the
 	// weapon's magazine is empty (the AI weapon's slot 0x14 not 1, its
@@ -8183,8 +8210,10 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		if (gun && gun->settings().magSize > 0 && gun->roundsInMag() == 0 && !gun->settings().autoReload && !gun->reloading()) {
 			input.fire = input.altFire = false;
 			input.reload = !bot.reloadedLast;
+			refusal = "no_rounds";
 		}
 	}
+	noteGate(refusal ? refusal : "allowed");
 	if (transportGun && automatic && weapon.type != WeaponAi::FireAndForget && (input.fire || input.altFire)) {
 		bot.continuousFireVehicle = self.vehicle;
 		bot.continuousFireSeat = self.seat;
@@ -9537,7 +9566,7 @@ void BotManager::ensureAreas()
 	if (s.strategies.empty()) {
 		s.addDefaults();
 	}
-	if (!s.areas.empty()) {
+	if (!m_settings.syntheticAreas || !s.areas.empty()) {
 		return;
 	}
 	const std::vector<GameWorld::ControlPointInfo> points = m_world.controlPointList();

@@ -39,7 +39,7 @@ key, so results made with another number are used again.
 | Field | |
 |---|---|
 | `series`, `hypothesis`, `primary_metric` | Set before the first round. Another hypothesis, metric, seed list or build is a new series with a new name. |
-| `arms` | Two: a program's path, or `{"binary", "symbols", "note"}`. `symbols` is this tree's unless given. |
+| `arms` | Two: a program's path, or `{"binary", "symbols", "note", "disable"}`. `symbols` is this tree's unless given; `disable` is in "An experiment on one build" below. |
 | `scenario` | `mod`, `level`, `mode`, `size`, `bots`, `skill`, `seconds`; optional `play` (0, 1, 2), `enhanced`, `enhanced_settings`, `unlock_all`, `console`, `env`, `telemetry`. |
 | `scenario.telemetry` | `{"categories": ["vehicle", "damage"], "every": 30, "filter": "team=2"}`, the last two optional: the game's [`--telemetry`](../../docs/telemetry.md). Left out, nothing is recorded and the round's key is what it always was. |
 | `bot_seeds`, `world_seeds` | `"42-65,100"` or a list. A bot seed also moves where players spawn. 0 is refused: the game would take its usual seed instead. |
@@ -106,6 +106,30 @@ ends by itself; `run` says where its number is written.
 - The first `submit` reads the whole installation. After that every file gets a
   `stat` before and after each round; `compare` shows the time as "our checks".
   To be measured before anything is made of it.
+
+## An experiment on one build
+
+An arm's `disable` switches parts of the bots' strategy off, each on its own (the game's `--lab-disable`):
+
+| | |
+|---|---|
+| `synthetic_areas` | The strategic areas made from the control points where a level has none of its own for the mode and size (Suez Canal `gpm_ti` 48 and `gpm_cq`, for two). With authored areas it changes nothing. |
+| `nearest_flag_goal` | The nearest control point as the goal of a bot whose side has no order for it. Enhanced's own Titan goals come before it and stay. |
+
+So the two arms may be the same program:
+[`examples/suez-synthetic-areas.json`](examples/suez-synthetic-areas.json).
+`disable` is part of the round's key; an arm without it keeps the key, and the kept results, it always had.
+The game repeats what is off in `SIMLAB-START` and in the telemetry's `begin`, and a round where that differs from
+what was ordered is `failed`: a build that doesn't know the switch can't pass for one with it off. Outside a
+headless local `--simulate` the game refuses the option; nothing in a profile, the menu or the console sets it.
+
+`bot_decisions` reads `ai.anti_air` and `ai.bail_out` ([docs/telemetry.md](../../docs/telemetry.md)), both, without a
+filter: aircraft tracked, locked and chased, what kept the bots' triggers up, **shots that really went off**; and bots in
+danger, what they wished, and **what became of them**. Its metrics are listed in the file. For one recording, by weapon:
+
+```sh
+PYTHONPATH=tools/simlab python3 tools/simlab/parsers/bot_decisions.py round.jsonl
+```
 
 ## Gibraltar
 

@@ -4,6 +4,7 @@
 // generators were made from, not the environment read again. Not retail.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -30,6 +31,33 @@ inline std::optional<uint32_t> parseWorldSeed(const std::string& text)
 		return std::nullopt;
 	}
 	return static_cast<uint32_t>(value);
+}
+
+// --lab-disable <a,b>: what an experiment switches off (BotSettings), in the headless rounds of our own only.
+struct Disabled {
+	bool syntheticAreas = false;
+	bool nearestFlagGoal = false;
+	bool any() const { return syntheticAreas || nearestFlagGoal; }
+	std::string text() const
+	{
+		return std::string(syntheticAreas ? "synthetic_areas" : "") + (syntheticAreas && nearestFlagGoal ? "," : "")
+			+ (nearestFlagGoal ? "nearest_flag_goal" : "");
+	}
+};
+
+inline std::optional<Disabled> parseDisabled(const std::string& text)
+{
+	Disabled out;
+	for (size_t from = 0; from <= text.size();) {
+		const size_t comma = std::min(text.find(',', from), text.size());
+		const std::string name = text.substr(from, comma - from);
+		if (name != "synthetic_areas" && name != "nearest_flag_goal") {
+			return std::nullopt;
+		}
+		(name == "synthetic_areas" ? out.syntheticAreas : out.nearestFlagGoal) = true;
+		from = comma + 1;
+	}
+	return out;
 }
 
 inline std::string quoted(const std::string& text)
@@ -65,6 +93,7 @@ struct Start {
 	double skill = 0;
 	int play = 0; // the local player's team, 0 without one
 	bool enhanced = false;
+	std::string disabled; // Disabled::text; said only when there is any
 	double loadMs = 0; // from the program's start to this line
 };
 
@@ -74,7 +103,7 @@ inline std::string startLine(const Start& s)
 		+ ",\"spawn_seed\":" + std::to_string(s.spawnSeed) + ",\"mod\":" + quoted(s.mod) + ",\"level\":" + quoted(s.level)
 		+ ",\"mode\":" + quoted(s.mode) + ",\"size\":" + std::to_string(s.size) + ",\"bots\":" + std::to_string(s.bots)
 		+ ",\"skill\":" + number(s.skill) + ",\"play\":" + std::to_string(s.play)
-		+ ",\"enhanced\":" + (s.enhanced ? "true" : "false") + ",\"load_ms\":" + number(s.loadMs) + "}";
+		+ ",\"enhanced\":" + (s.enhanced ? "true" : "false") + (s.disabled.empty() ? "" : ",\"disabled\":" + quoted(s.disabled)) + ",\"load_ms\":" + number(s.loadMs) + "}";
 }
 
 struct End {

@@ -12,7 +12,7 @@ import time
 
 ARM = 0  # the tests' second build has 1
 WITH_VALUE = ("--game", "+modPath", "+level", "+gameMode", "+mapSize", "--bots", "--bot-skill", "--play", "--console", "--simulate",
-              "--telemetry", "--telemetry-every", "--telemetry-file", "--telemetry-filter")
+              "--telemetry", "--telemetry-every", "--telemetry-file", "--telemetry-filter", "--lab-disable")
 
 options, fakes, enhanced = {}, {}, False
 arguments = iter(sys.argv[1:])
@@ -48,6 +48,8 @@ if "wrong-seed" in fakes:
 start = {"v": 1, "world_seed": world, "ai_seed": bot, "spawn_seed": bot, "mod": options["+modPath"], "level": options["+level"],
          "mode": options["+gameMode"], "size": int(options["+mapSize"]), "bots": int(options["--bots"]),
          "skill": float(options["--bot-skill"]), "play": int(options.get("--play", 0)), "enhanced": enhanced, "load_ms": 12.5}
+if "--lab-disable" in options and "ignores-disable" not in fakes:
+    start["disabled"] = options["--lab-disable"]
 if "fewer-bots" in fakes:
     start["bots"] -= 1
 if "no-start" not in fakes and "backwards" not in fakes:
@@ -63,7 +65,7 @@ if "sleep" in fakes:
 if "stderr" in fakes:
     print("a complaint", file=sys.stderr)
 
-state = "same" if "same-fingerprint" in fakes else f"{world} {bot} {enhanced} {options.get('--console')}"
+state = "same" if "same-fingerprint" in fakes else f"{world} {bot} {enhanced} {options.get('--console')} {options.get('--lab-disable')}"
 digest = hashlib.sha256((state + (str(time.time_ns()) if "other-fingerprint" in fakes else "")).encode()).hexdigest()
 ticks = int(options["--simulate"]) * 30
 end = {"v": 1, "ticks": ticks, "requested_ticks": ticks, "reason": "time", "round_ended": False, "sim_ms": 50.0,
@@ -92,6 +94,7 @@ if "--telemetry" in options and "no-telemetry" not in fakes:
     records = [
         line(0, "telemetry", "begin", v=1, hz=60 if "telemetry-hz" in fakes else 30, categories=options["--telemetry"].split(","), every=int(options["--telemetry-every"]),
              filter=options.get("--telemetry-filter"), level=start["level"], mode=start["mode"], size=start["size"], enhanced=enhanced,
+             **({"disabled": options["--lab-disable"]} if "--lab-disable" in options and "telemetry-not-disabled" not in fakes else {}),
              world_seed=world + ("telemetry-of-another" in fakes), ai_seed=bot, spawn_seed=bot),
         line(1, "vehicle", "appeared", object=7, type="eu_fav", team=2, x=time.time_ns() if "other-telemetry" in fakes else 1, y=0, z=0),
         line(1, "telemetry", "start"),

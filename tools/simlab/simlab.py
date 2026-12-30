@@ -46,6 +46,7 @@ WORLD_SEED_MAX = 2**31 - 2
 EXTERNAL = (signal.SIGKILL, signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 RUN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "ALSOFT_DRIVERS": "null"}
 RESERVED_ENV = {*RUN_ENV, "HOME", "TMPDIR", "BF2142_CONFIG_DIR", "BF2142_GAME_DIR", "BF2142_BOT_SEED", "BF2142_WORLD_SEED"}
+SWITCHES = ("synthetic_areas", "nearest_flag_goal")  # what --lab-disable takes, in the order the game repeats it
 # Without these in its working directory the game falls back to the source tree's (main.cpp, parseOptions).
 SYMBOLS = ("BF2142.exe.console.csv", "RendDX9_ori.dll.console.csv")
 
@@ -211,7 +212,12 @@ def load_spec(path):
     for name, arm in spec["arms"].items():
         need(re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", name), f"arms: the name {name!r}")
         arm = fields(f"arms.{name}", {"binary": arm} if isinstance(arm, str) else arm, {
-            "binary": (str, ...), "symbols": (str, str(SOURCE / "symbols")), "note": (str, "")})
+            "binary": (str, ...), "symbols": (str, str(SOURCE / "symbols")), "note": (str, ""), "disable": (list, None)})
+        off = arm.pop("disable")
+        need(off is None or off and all(type(switch) is str for switch in off) and not set(off) - set(SWITCHES),
+             f"arms.{name}.disable: a list from {', '.join(SWITCHES)}")
+        if off:  # an arm without it stays, with its rounds' keys, what it always was
+            arm["disable"] = [switch for switch in SWITCHES if switch in off]
         spec["arms"][name] = {**arm, "binary": absolute(f"arms.{name}", arm["binary"]),
                               "symbols": absolute(f"arms.{name}.symbols", arm["symbols"])}
 
@@ -324,6 +330,7 @@ def judge(path, conditions):
     scenario = conditions["scenario"]
     expected = {name: conditions[name] for name in ("world_seed", "ai_seed", "spawn_seed")}
     expected.update({name: scenario[name] for name in ("size", "bots", "play", "enhanced")})
+    expected["disabled"] = scenario.get("disable")
     for name, value in expected.items():
         if start.get(name) != value:
             raise Invalid(f"{name} was {start.get(name)}, not {value}")
@@ -843,9 +850,9 @@ def plan(lab, spec):
             need((Path(arm["symbols"]) / table).is_file(), f"arms.{name}: {arm['symbols']} has no {table}")
         arms[name] = {"v": 1, "build": lab.shas([arm["binary"]])[arm["binary"]], "libs": lab.libraries(arm["binary"]),
                       "data": data, "symbols": lab.tree_sha(arm["symbols"]), "profile": profile,
-                      "scenario": spec["scenario"], "env": RUN_ENV, **machine()}
+                      "scenario": {**spec["scenario"], **({"disable": ",".join(arm["disable"])} if "disable" in arm else {})}, "env": RUN_ENV, **machine()}
     first, second = arms
-    need(arms[first] != arms[second], "arms: both are the same build")
+    need(arms[first] != arms[second], "arms: both are the same build, with the same switches off")
     out = []
     pairs = [(world, bot) for world in spec["world_seeds"] for bot in spec["bot_seeds"]]
     for index, (world, bot) in enumerate(pairs):
@@ -925,6 +932,8 @@ def arguments(build, conditions, launch):
         out.append("--unlock-all")
     for command in scenario["console"]:
         out += ["--console", command]
+    if "disable" in scenario:
+        out += ["--lab-disable", scenario["disable"]]
     if "telemetry" in scenario:
         out += telemetry.arguments(scenario["telemetry"])
     return out + ["--no-movies", "--nosound", "--simulate", str(scenario["seconds"])]
@@ -1301,7 +1310,8 @@ def compare(lab, series):
     say(f"{series}: {spec['hypothesis']}")
     say(f"  {first} -> {second}; pairs ordered {len(pairs)}, whole {len(whole)}, different seeds applied {len(applied)}")
     for arm in (first, second):
-        say(f"  {arm}: " + ", ".join(f"{count} {state}" for state, count in states[arm].items()))
+        off = spec["arms"][arm].get("disable")
+        say(f"  {arm}{' without ' + ', '.join(off) if off else ''}: " + ", ".join(f"{count} {state}" for state, count in states[arm].items()))
     for line in excluded:
         say(f"  left out: {line}")
     if len(whole) < len(pairs):

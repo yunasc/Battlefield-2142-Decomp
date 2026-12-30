@@ -202,6 +202,9 @@ bool BotManager::deactivate(int player)
 	if (it == m_bots.end() || m_deactivated.count(player)) {
 		return false;
 	}
+	if (recording(telemetry::Category::AiBailOut)) {
+		m_world.endDanger(player, "released");
+	}
 	m_bots.erase(it);
 	m_goals.erase(player);
 	m_deactivated[player] = true;

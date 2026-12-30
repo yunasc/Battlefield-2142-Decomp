@@ -2860,7 +2860,7 @@ void GameWorld::fire(const Player& player, float aimPitch)
 			p.wireVehicle = player.vehicle;
 			limitInWorld(firer, *gun, p);
 		}
-		launchLocked(p, firer);
+		launchLocked(p, firer, gun ? gun->name() : player.weaponTemplate);
 		// A tracer round (0x005f2bb0): its tracer starts at the muzzle as
 		// drawn (the weapon's e_muzz place, else the round's start) and closes
 		// on the round.
@@ -4116,7 +4116,7 @@ bool GameWorld::overridesArming(const Projectile& p) const
 // (+0x50 = -1) and, with target.notifyProjectileOnLostTarget (+0x9c;
 // shipped 1 on eu_aa, as_aa, static_aa and the heavy mechs' AA), keeps
 // this one's id: the lock's loss sets its target to none (stepWeaponLock).
-void GameWorld::launchLocked(Projectile& p, Player& player)
+void GameWorld::launchLocked(Projectile& p, Player& player, const std::string& fired)
 {
 	const world::ObjectTemplate* weapon = player.lock.weapon.empty() ? nullptr : m_templates.find(player.lock.weapon);
 	// The lock is its weapon's own (its target component): another weapon's shot leaves it alone.
@@ -4139,6 +4139,9 @@ void GameWorld::launchLocked(Projectile& p, Player& player)
 		p.followFrom = p.age + p.settings->seekDelay;
 	}
 	p.relockArmed = true;
+	if (recording(telemetry::Category::AiAntiAir) && !p.visual) {
+		recordLaunch(player, p, fired);
+	}
 }
 
 bool GameWorld::seekTargetPoint(const Projectile& p, physics::Vec3& at) const
@@ -5876,6 +5879,9 @@ bool GameWorld::removePlayer(int id)
 	Player* player = findPlayer(id);
 	if (!player) {
 		return false;
+	}
+	if (recording(telemetry::Category::AiBailOut)) {
+		endDanger(id, "gone"); // before the kill, which is only how it goes
 	}
 	if (player->alive) {
 		kill(*player, nullptr, 0);
@@ -9474,6 +9480,9 @@ void GameWorld::kill(Player& victim, Player* attacker, uint32_t weapon)
 	}
 	if (recording(telemetry::Category::Damage)) {
 		recordDeath(victim, attacker);
+	}
+	if (recording(telemetry::Category::AiBailOut)) {
+		endDanger(victim.id, "dead");
 	}
 	++victim.deaths;
 	victim.diedAt = m_time;
@@ -13316,6 +13325,9 @@ void GameWorld::stepSoldierWeapon(Player& player, float seconds)
 		if (recording(telemetry::Category::AiCombat)) {
 			recordShot(player, inHand ? inHand->name() : player.weaponTemplate, gadget);
 		}
+		if (recording(telemetry::Category::AiAntiAir)) {
+			recordAirShot(player, inHand ? inHand->name() : player.weaponTemplate);
+		}
 	}
 }
 
@@ -16304,7 +16316,7 @@ void GameWorld::fireSeatWeapon(Player& player, Body& body, const SeatLayout& sea
 		if (firearm) {
 			wireSettings(p, *firearm);
 		}
-		launchLocked(p, player);
+		launchLocked(p, player, w.weapon);
 		if (!p.settings->tracerGeometry.empty() && arm.weapon->takeTracer(p.settings->tracerInterval)) {
 			p.tracer = true;
 			p.tracerStart = p.origin;
@@ -16354,6 +16366,9 @@ void GameWorld::fireSeatWeapon(Player& player, Body& body, const SeatLayout& sea
 	++player.gunShots;
 	if (recording(telemetry::Category::AiCombat)) {
 		recordShot(player, w.weapon, false);
+	}
+	if (recording(telemetry::Category::AiAntiAir)) {
+		recordAirShot(player, w.weapon);
 	}
 	if (arm.weapon->fireSoundThisTick()) {
 		if (WeaponSoundEvent* e = weaponSound(WeaponSoundEvent::Fire, player, body.object, w.weapon, firstOrigin,

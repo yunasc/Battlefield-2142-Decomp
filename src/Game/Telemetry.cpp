@@ -13,7 +13,8 @@ namespace dice::hfe::telemetry {
 
 namespace {
 
-constexpr Category kCategories[] = {Category::AiNavigation, Category::Vehicle, Category::Damage, Category::AiCombat, Category::Spawn};
+constexpr Category kCategories[] = {Category::AiNavigation, Category::Vehicle, Category::Damage, Category::AiCombat, Category::Spawn,
+	Category::AiAntiAir, Category::AiBailOut};
 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -112,6 +113,8 @@ const char* nameOf(Category category)
 	case Category::Damage: return "damage";
 	case Category::AiCombat: return "ai.combat";
 	case Category::Spawn: return "spawn";
+	case Category::AiAntiAir: return "ai.anti_air";
+	case Category::AiBailOut: return "ai.bail_out";
 	}
 	return "";
 }
@@ -122,7 +125,7 @@ bool parseCategories(const std::string& text, Settings& settings, std::string& e
 	for (const std::string& part : parts(text)) {
 		const auto found = std::find_if(std::begin(kCategories), std::end(kCategories), [&](Category c) { return part == nameOf(c); });
 		if (found == std::end(kCategories)) {
-			error = "no category \"" + part + "\" (ai.navigation, vehicle, damage, ai.combat, spawn)";
+			error = "no category \"" + part + "\" (ai.navigation, vehicle, damage, ai.combat, spawn, ai.anti_air, ai.bail_out)";
 			return false;
 		}
 		bits |= static_cast<uint32_t>(*found);
@@ -201,11 +204,15 @@ bool Recorder::open(const std::string& path, const Conditions& conditions, uint3
 			appendQuoted(categories, nameOf(category));
 		}
 	}
-	note("begin", tick).integer("v", 1).integer("hz", 30).raw("categories", categories + "]")
+	Event begin = note("begin", tick);
+	begin.integer("v", 1).integer("hz", 30).raw("categories", categories + "]")
 		.integer("every", m_settings.every).text("filter", m_settings.filter)
 		.text("level", conditions.level).text("mode", conditions.mode).integer("size", conditions.size)
 		.flag("enhanced", conditions.enhanced).integer("world_seed", conditions.worldSeed)
 		.integer("ai_seed", conditions.aiSeed).integer("spawn_seed", conditions.spawnSeed);
+	if (!conditions.disabled.empty()) {
+		begin.text("disabled", conditions.disabled);
+	}
 	return true;
 }
 

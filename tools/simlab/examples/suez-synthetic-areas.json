@@ -1,0 +1,41 @@
+{
+  "series": "suez-synthetic-areas-example",
+  "hypothesis": "without the areas made from the control points the bots hold fewer silos",
+  "primary_metric": "eu_points",
+  "arms": {
+    "on": {
+      "binary": "/absolute/path/bf2142"
+    },
+    "off": {
+      "binary": "/absolute/path/bf2142",
+      "note": "the same build",
+      "disable": [
+        "synthetic_areas"
+      ]
+    }
+  },
+  "scenario": {
+    "mod": "mods/Project_Remaster_v17_Final",
+    "level": "Suez_Canal",
+    "mode": "gpm_ti",
+    "size": 48,
+    "bots": 47,
+    "skill": 0.85,
+    "play": 2,
+    "enhanced": false,
+    "telemetry": {
+      "categories": [
+        "ai.anti_air",
+        "ai.bail_out"
+      ],
+      "every": 30
+    },
+    "seconds": 240
+  },
+  "bot_seeds": "42-43",
+  "world_seeds": [
+    1973272912
+  ],
+  "parser": "bot_decisions",
+  "timeout": 1800
+}

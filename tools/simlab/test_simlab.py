@@ -204,6 +204,49 @@ class Description(Case):
                 file.write("#")
         fresh()
 
+    def switched(self, *off, arm="new", **changes):
+        arms = copy.deepcopy(self.description["arms"])
+        arms[arm]["disable"] = list(off)
+        return self.spec(arms=arms, **changes)
+
+    def test_switches_are_an_arm_s(self):
+        def plan(path):
+            with self.lab() as lab:
+                return {(pair, arm): (key, conditions) for pair, arm, conditions, key, _ in simlab.plan(lab, simlab.load_spec(path))}
+        without = plan(self.spec())
+        self.assertNotIn("disable", without["1973272912:42", "new"][1]["scenario"])
+        self.assertNotIn("--lab-disable", simlab.arguments("x", without["1973272912:42", "new"][1], {"game": "y"}))
+        both = plan(self.switched("nearest_flag_goal", "synthetic_areas"))
+        self.assertEqual(both, plan(self.switched("synthetic_areas", "nearest_flag_goal")))
+        self.assertIn("--lab-disable synthetic_areas,nearest_flag_goal",
+                      " ".join(simlab.arguments("x", both["1973272912:42", "new"][1], {"game": "y"})))
+        keys = {plan(self.switched(*off))["1973272912:42", "new"][0] for off in (["synthetic_areas"], ["nearest_flag_goal"])}
+        self.assertEqual(len(keys | {both["1973272912:42", "new"][0], without["1973272912:42", "new"][0]}), 4)
+        for pair, arm in without:  # the other arm's kept rounds are used again
+            self.assertEqual(without[pair, arm] == both[pair, arm], arm == "old")
+        for wrong in (["areas"], [], [1], ["synthetic_areas,nearest_flag_goal"]):
+            self.assertIn("arms.new.disable", self.simlab("submit", self.switched(*wrong), code=2))
+
+    def test_one_build_with_and_without(self):
+        arms = {"on": self.description["arms"]["old"], "off": {**self.description["arms"]["old"], "disable": ["synthetic_areas"]}}
+        order = {"telemetry": {"categories": ["vehicle"]}}
+        self.simlab("submit", self.spec(arms=arms, scenario=order), "--yes")
+        self.simlab("submit", self.spec(arms=arms, scenario=order), "--yes")  # the same description, said again
+        self.simlab("run")
+        self.assertEqual(self.states(), ["done"] * 4)
+        self.assertIn("off without synthetic_areas: 2 done", self.simlab("compare", "s1"))
+
+    def test_a_build_that_ignores_a_switch(self):
+        order = {"telemetry": {"categories": ["vehicle"]}}
+        for index, (fake, why) in enumerate({"ignores-disable": "disabled was None, not synthetic_areas",
+                                             "telemetry-not-disabled": "telemetry: disabled was None"}.items()):
+            self.simlab("submit", self.switched("synthetic_areas", fakes=[fake], series=f"d{index}", bot_seeds="42", scenario=order), "--yes")
+            self.simlab("run")
+            rows = dict(self.query("""SELECT s.arm, r.state || ' ' || COALESCE(a.error, '') FROM series_run s
+                JOIN run r ON r.key = s.run_key JOIN attempt a ON a.run_key = r.key WHERE s.series = ?""", f"d{index}"))
+            self.assertEqual(rows["old"], "done ")
+            self.assertIn(f"failed {why}", rows["new"])
+
     def test_a_link_in_a_circle(self):
         (self.game / "mods/test/again").symlink_to(self.game / "mods/test")
         self.assertIn("leads back", self.simlab("submit", self.spec(), code=2))
@@ -704,6 +747,64 @@ class Telemetry(Case):
         self.assertFalse(self.wrecked(30, change=without(40))["eu_arrived"])  # the wreck's own samples aren't needed
         with self.assertRaisesRegex(ValueError, "is a wreck at tick 900 in one line and not in another"):
             self.wrecked(30, change=lambda records: [r for r in records if r["e"] != "wrecked"])
+
+
+class Decisions(Case):
+    """parsers/bot_decisions.py: leave to fire against rounds fired, a wish to get out against being out."""
+    def parse(self, *events, **begin):
+        def line(t, category, name, **more):
+            return {"t": t, "c": category, "e": name, **more}
+        begin = {"v": 1, "hz": 30, "categories": ["ai.anti_air", "ai.bail_out"], "filter": None, **begin}
+        records = [line(0, "telemetry", "begin", **begin),
+                   line(0, "telemetry", "start"), *(line(t, f"ai.{kind}", name, **more) for t, kind, name, more in events)]
+        records.append(line(300, "telemetry", "end", reason="time", lines=len(records)))
+        path = self.top / "t.jsonl"
+        path.write_text("".join(json.dumps({"n": n, **record}) + "\n" for n, record in enumerate(records)))
+        _, metrics, parse, _ = simlab.load_parser("bot_decisions")
+        values = parse(None, path)
+        self.assertEqual(set(values), set(metrics))
+        return values
+
+    def test_a_shot_is_not_the_leave_to_fire(self):
+        def exposed(t, lock, chased=False):
+            return t, "anti_air", "exposed", {"object": 9, "type": "us_ag", "team": 2, "lock": lock, "chased": chased}
+        def engage(t, target, gate=None):
+            return t, "anti_air", "engage", {"player": 5, "type": "s", "weapon": "w", "target": target, "gate": gate}
+        launch = {"player": 5, "ai": True, "lock_target": 9}
+        events = [exposed(0, "none"), engage(30, 7, "no_lock"), exposed(60, "tracking"), engage(60, 7, "lock_tracking"),
+                  exposed(90, "locked"), engage(90, 7, "allowed"), engage(150, None), exposed(240, None)]
+        got = self.parse(*events)
+        self.assertEqual((got["aircraft_s"], got["aircraft_tracked_s"], got["aircraft_locked_s"], got["aircraft_chased_s"]), (8, 6, 5, 0))
+        self.assertEqual((got["aa_target_s"], got["aa_no_lock_s"], got["aa_lock_tracking_s"], got["aa_allowed_s"]), (4, 1, 1, 2))
+        self.assertEqual((got["aa_shots"], got["aa_launches"]), (0, 0))
+        events[6:6] = [(100, "anti_air", "shot", {"player": 5}), (100, "anti_air", "shot", {"player": 5}), (100, "anti_air", "launch", {**launch, "locked_on": 9}),
+                       (101, "anti_air", "launch", {**launch, "locked_on": None}),
+                       (102, "anti_air", "launch", {**launch, "lock_target": 77, "locked_on": 77}),  # no aircraft
+                       (103, "anti_air", "launch", {**launch, "ai": False, "locked_on": 9})]
+        events.append((250, "anti_air", "launch", {**launch, "locked_on": 9}))  # nobody in it any more
+        got = self.parse(*events)
+        self.assertEqual((got["aa_shots"], got["aa_launches"], got["aa_launches_unlocked"]), (2, 2, 1))
+        with self.assertRaisesRegex(ValueError, "unknown reason"):
+            self.parse(engage(1, 7, "tired"))
+        with self.assertRaisesRegex(ValueError, "draft"):
+            self.parse((1, "anti_air", "shot", {"player": 5, "rounds": 2}))
+        with self.assertRaisesRegex(ValueError, "ai.anti_air and ai.bail_out"):
+            self.parse(categories=["ai.anti_air"])
+
+    def test_a_wish_is_not_an_exit(self):
+        def wish(t, player, choice="out", behaviour="Change"):
+            return t, "bail_out", "decision", {"player": player, "choice": choice, "behaviour": behaviour}
+        def ended(t, player, why, ticks=0):
+            return t, "bail_out", "ended", {"player": player, "why": why, "ticks": ticks}
+        got = self.parse(wish(10, 1), wish(20, 1, behaviour="Fire"), ended(40, 1, "left", 30), wish(50, 2), ended(60, 2, "dead"),
+                         wish(70, 3, "stay", "Fire"), ended(80, 3, "over"), wish(90, 4),
+                         wish(100, 5), ended(110, 5, "gone"), wish(120, 6), ended(130, 6, "released"))
+        self.assertEqual({name: value for name, value in got.items() if name.startswith("bail_")}, {
+            "bail_dangers": 6, "bail_left": 1, "bail_died": 1, "bail_gone": 1, "bail_released": 1, "bail_over": 1, "bail_open": 1, "bail_left_s": 1,
+            "bail_decisions": 7, "bail_not_out": 1, "bail_overruled": 1})
+
+    def test_nothing_seen_is_no_zero(self):
+        self.assertTrue(all(str(value).startswith("not reached") for value in self.parse().values()))
 
 
 class Interruptions(Case):

@@ -598,6 +598,193 @@ TEST(Bots_TelemetryKeepsEveryStuckFlag)
 	CHECK(file.with({"\"e\":\"target\"", "\"target\":null,", "\"why\":\"dead\""}).size() == 1);
 }
 
+// --lab-disable's two, each on its own: the areas made for a level without any, and the nearest point as
+// the goal of a bot whose side has no order for it. Authored areas are used whatever is off.
+TEST(Bots_StrategicFallbackGates)
+{
+	Field field;
+	const int player = field.soldier(2, true, 0, 0);
+	game::GameWorld::PlayerInfo self;
+	CHECK(field.world->playerInfo(player, self));
+	game::BotSettings settings;
+	CHECK(settings.syntheticAreas && settings.nearestFlagGoal);
+	const auto round = [&](bool areas, bool nearest, size_t made, bool goes) {
+		settings.syntheticAreas = areas;
+		settings.nearestFlagGoal = nearest;
+		game::BotManager bots(*field.world, settings);
+		game::BotManagerTestAccess::goal(bots, self);
+		CHECK(bots.settings().strategy.areas.size() == made);
+		CHECK(!bots.settings().strategy.strategies.empty());
+		CHECK(game::BotManagerTestAccess::bot(bots, player).hasGoal == goes);
+	};
+	round(true, true, 2, true);
+	round(false, true, 0, true);
+	round(true, false, 2, false); // no side has given an order yet
+	round(false, false, 0, false);
+	ai::StrategicArea authored;
+	authored.name = "Authored";
+	authored.controlPoint = 1;
+	settings.strategy.areas.push_back(authored);
+	game::BotManager bots(*field.world, settings);
+	game::BotManagerTestAccess::attack(bots, 0);
+	game::BotManagerTestAccess::goal(bots, self);
+	CHECK(bots.settings().strategy.areas.size() == 1);
+	CHECK(game::BotManagerTestAccess::bot(bots, player).hasGoal);
+}
+
+// --telemetry ai.anti_air: why a bot's trigger is up at an aircraft, once for each change, and the aircraft's
+// side of it; nothing of a target that isn't one, and nothing where the category isn't asked for.
+TEST(Bots_TelemetryTellsWhyAnAircraftIsNotShotAt)
+{
+	struct Case {
+		bool asked, cut; // cut: the shot is the round's last tick, and the bot dies in it
+	};
+	for (const auto [asked, cut] : {Case {true, false}, Case {true, true}, Case {false, false}}) {
+		TelemetryFile file;
+		telemetry::Settings wanted;
+		std::string error, printed;
+		CHECK(telemetry::parseCategories(asked ? "ai.anti_air" : "ai.combat", wanted, error));
+		telemetry::Recorder out(wanted);
+		Field field;
+		world::ObjectTemplate* launcher = field.templates.find("eu_ar_rifle");
+		launcher->settings()["target.targetSystem"] = "TSHeatSeeking";
+		field.templates.create("Kit", "test_kit")->children().push_back({"eu_ar_rifle", {}, {}});
+		Console console;
+		game::BotSettings settings = scriptedSettings(console);
+		for (const char* line : {"weaponTemplate.create eu_ar_rifle", "weaponTemplate.minRange 20", "weaponTemplate.maxRange 100",
+				 "weaponTemplate.setStrength Helicopter 5", "aiTemplate.create TestHeli", "aiTemplate.addType ITAir"}) {
+			console.execute(line, printed);
+		}
+		auto* heli = field.templates.create("PlayerControlObject", "test_heli");
+		heli->settings()["aiTemplate"] = "TestHeli";
+		const uint32_t craft = field.objects.create(heli, {0, 0, 50})->id();
+		game::BotManager bots(*field.world, settings);
+		const int bot = field.world->addPlayer("Bot", 2, true);
+		field.world->setKit(bot, "test_kit", "us_light_soldier");
+		field.world->spawnSoldier(bot);
+		field.move(bot, 0, 0);
+		const int pilot = field.soldier(1, false, 0, 50);
+		field.world->tick(1 / 30.0f);
+		CHECK(out.open(file.path.string(), {}, field.world->ticks()));
+		field.world->setTelemetry(&out);
+		game::GameWorld::PlayerInfo self, enemy;
+		CHECK(field.world->playerInfo(bot, self) && field.world->playerInfo(pilot, enemy));
+		enemy.vehicle = craft;
+		auto& mind = game::BotManagerTestAccess::bot(bots, bot);
+		mind.target = pilot;
+		mind.behaviour = "Fire";
+		const auto look = [&](const char* why) {
+			mind.gate = {why, craft, field.world->ticks()};
+			game::BotManagerTestAccess::record(bots, {self, enemy});
+		};
+		look("not_in_sight");
+		look("not_in_sight"); // the same: no line
+		look("no_lock");
+		look("allowed"); // leave to fire is no shot
+		CHECK(field.fired(bot) == 0);
+		game::SoldierInput trigger;
+		trigger.fire = true;
+		field.world->setInput(bot, trigger);
+		for (int tick = 0; tick < 60 && field.fired(bot) == 0; ++tick) {
+			field.world->tick(1 / 30.0f);
+		}
+		field.world->setInput(bot, {});
+		CHECK(field.fired(bot) == 1);
+		if (cut) {
+			field.world->suicide(self.soldier);
+			CHECK(out.finish(field.world->ticks(), "time"));
+			CHECK(file.with({"\"e\":\"shot\""}).size() == 1);
+			continue;
+		}
+		look("allowed");
+		mind.behaviour = "MoveTo"; // the plan with the trigger isn't the bot's now
+		look("no_lock");
+		enemy.vehicle = 0; // the pilot gets out: neither an aircraft in the air nor a target
+		look("no_lock");
+		CHECK(out.finish(field.world->ticks(), "time"));
+		CHECK(file.with({"\"c\":\"ai.anti_air\""}).size() == (asked ? 8u : 0u));
+		if (asked) {
+			CHECK(file.with({"\"e\":\"engage\"", "\"target_type\":\"test_heli\""}).size() == 4);
+			CHECK(file.with({"\"e\":\"engage\"", "\"gate\":\"allowed\""}).size() == 1);
+			CHECK(file.with({"\"e\":\"shot\"", "\"weapon\":\"eu_ar_rifle\",\"target_object\":" + std::to_string(craft) + "}"}).size() == 1);
+			CHECK(file.with({"\"e\":\"engage\"", "\"gate\":\"not_in_sight\""}).size() == 1);
+			CHECK(file.with({"\"e\":\"engage\"", "\"gate\":\"no_lock\""}).size() == 1);
+			CHECK(file.with({"\"e\":\"engage\"", "\"gate\":null"}).size() == 1);
+			CHECK(file.with({"\"e\":\"engage\"", "\"target\":null"}).size() == 1);
+			CHECK(file.with({"\"e\":\"exposed\"", "\"lock\":\"none\"", "\"chased\":false"}).size() == 1);
+			CHECK(file.with({"\"e\":\"exposed\"", "\"lock\":null"}).size() == 1);
+		}
+	}
+}
+
+// "blast": the explosive plan's own condition (explosiveClear) keeps the trigger up and nothing else does, which isn't
+// "waiting" (triggerAt). One scene: the way is clear; a mate by the target; the 10 s after, the mate gone; the reaction time.
+TEST(Bots_TelemetryTellsABlastFromAWait)
+{
+	Field field;
+	field.templates.create("Kit", "test_kit")->children().push_back({"eu_ar_rifle", {}, {}});
+	Console console;
+	game::BotSettings settings = scriptedSettings(console);
+	std::string error;
+	for (const char* line : {"weaponTemplate.create eu_ar_rifle", "weaponTemplate.maxRange 100", "weaponTemplate.setExplosionRadius 9",
+			 "weaponTemplate.setStrength Infantry 5"}) {
+		console.execute(line, error);
+	}
+	TelemetryFile file;
+	telemetry::Settings wanted;
+	CHECK(telemetry::parseCategories("ai.anti_air", wanted, error));
+	telemetry::Recorder recorder(wanted);
+	CHECK(recorder.open(file.path.string(), {}, field.world->ticks()));
+	field.world->setTelemetry(&recorder);
+	game::BotManager bots(*field.world, settings);
+	const int id = field.world->addPlayer("Bot", 2, true);
+	field.world->setKit(id, "test_kit", "us_light_soldier");
+	field.world->spawnSoldier(id);
+	field.move(id, 0, 0);
+	const int mate = field.soldier(2, false, -60, 0), enemy = field.soldier(1, false, 0, 30);
+	using Access = game::BotManagerTestAccess;
+	auto& bot = Access::bot(bots, id);
+	bot.target = enemy;
+	bot.explosive = true; // the weapon choice's bonus, of a target known from a squadmate: the explosive plan
+	bot.known.push_back({});
+	bot.known.back().player = enemy;
+	bot.known.back().secondHand = bot.known.back().everSeen = true;
+	float time = 100;
+	bool pressed = false;
+	// Runs the fire plan for `seconds`; the last reason, and whether the trigger was down meanwhile.
+	const auto run = [&](float seconds) {
+		pressed = false;
+		for (const float end = time + seconds; time < end; time += 1 / 30.0f) {
+			std::vector<game::GameWorld::PlayerInfo> all(3);
+			CHECK(field.world->playerInfo(id, all[0]) && field.world->playerInfo(mate, all[1]) && field.world->playerInfo(enemy, all[2]));
+			bot.weaponSlot = all[0].inHandSlot;
+			bot.known.back().position = all[2].position;
+			bot.known.back().seen = bot.known.back().seenAt = time;
+			Access::time(bots, time);
+			Access::players(bots, all);
+			const game::SoldierInput input = Access::fire(bots, all[0]);
+			pressed = pressed || input.fire;
+			game::SoldierInput aim = input;
+			aim.fire = false; // nobody is to die here
+			field.world->setInput(id, aim);
+			field.world->tick(1 / 30.0f);
+		}
+		return std::string(bot.gate.why ? bot.gate.why : "");
+	};
+	CHECK(run(3) == "allowed" && pressed);
+	field.move(mate, 4, 30); // within 7 m of the target, out of the line of fire
+	CHECK(run(0.5f) == "blast" && !pressed);
+	field.move(mate, -60, 0);
+	bot.conditionFailedAt = time - 5; // failed 5 s ago
+	CHECK(run(0.5f) == "blast" && !pressed);
+	bot.conditionFailedAt = time - 11;
+	bot.triggerAt = time + 5;
+	CHECK(run(0.5f) == "waiting" && !pressed);
+	bot.triggerAt = 0;
+	CHECK(run(0.5f) == "allowed" && pressed);
+	field.world->setTelemetry(nullptr);
+}
+
 TEST(Bots_EnhancedStuckDriverGetsOut)
 {
 	Field field;
@@ -5470,6 +5657,11 @@ TEST(Bots_BailOutRadioLeavingAWreck)
 	if (!gameDir) {
 		return;
 	}
+	TelemetryFile file; // and --telemetry ai.bail_out says so
+	telemetry::Settings wanted;
+	std::string error;
+	CHECK(telemetry::parseCategories("ai.bail_out", wanted, error));
+	telemetry::Recorder recorder(wanted);
 	CarField field(gameDir);
 	const uint32_t car = field.car("car", 3, 0);
 	const int bot = field.soldier("Bot", true, 0, 0);
@@ -5477,6 +5669,10 @@ TEST(Bots_BailOutRadioLeavingAWreck)
 	field.board(bot, 0);
 	CHECK(field.info(bot).vehicle == car);
 	game::BotManager bots(*field.world, field.settings);
+	CHECK(recorder.open(file.path.string(), {}, field.world->ticks()));
+	field.world->setTelemetry(&recorder);
+	field.ticks(30, &bots); // whole: weighed, and nothing to tell
+	const uint32_t hurt = field.world->ticks();
 	field.world->setHitPoints(car, 5);
 	bool out = false;
 	for (int tick = 0; tick < 30 * 3 && !out; ++tick) {
@@ -5489,6 +5685,67 @@ TEST(Bots_BailOutRadioLeavingAWreck)
 		said = said || (r.type == 0 && r.channel == 7);
 	}
 	CHECK(said);
+	field.ticks(2, &bots);
+	CHECK(recorder.finish(field.world->ticks(), "time"));
+	const auto decisions = file.with({"\"e\":\"decision\""});
+	CHECK(!decisions.empty() && decisions.size() == file.with({"\"e\":\"decision\"", "\"critical\":true", "\"choice\":\"out\""}).size());
+	CHECK(!file.with({"\"e\":\"decision\"", "\"strike\":false,\"ordered\":false", "\"aboard\":1,", "\"behaviour\":\"Change\""}).empty());
+	CHECK(file.with({"\"e\":\"ended\"", "\"why\":\"left\"", "\"decisions\":" + std::to_string(decisions.size()) + "}"}).size() == 1);
+	CHECK(decisions.empty() || std::stoul(decisions[0].substr(decisions[0].find("\"t\":") + 4)) >= hurt);
+}
+
+// ai.bail_out's `ended` is written as it happens, the round's last tick
+// too: the bots don't look again after it here. The danger is a human's order.
+TEST(Bots_TelemetryTellsHowADangerEnds)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	telemetry::Settings wanted;
+	std::string error;
+	CHECK(telemetry::parseCategories("ai.bail_out", wanted, error));
+	for (const std::string how : {"left", "dead", "gone", "released", ""}) {
+		TelemetryFile file;
+		telemetry::Recorder recorder(wanted);
+		CarField field(gameDir);
+		const uint32_t car = field.car("car", 3, 0);
+		const int bot = field.soldier("Bot", true, 0, 0);
+		const int human = field.soldier("Human", false, -10, 0);
+		field.ticks(90);
+		field.board(bot, 0);
+		game::BotManager bots(*field.world, field.settings);
+		CHECK(recorder.open(file.path.string(), {}, field.world->ticks()));
+		field.world->setTelemetry(&recorder);
+		field.ticks(30, &bots);
+		bots.radio(human, "bail_out");
+		for (int tick = 0; tick < 30 * 3 && !field.world->followedBot(bot).danger; ++tick) {
+			field.world->tick(1 / 30.0f);
+			bots.update(1 / 30.0f);
+		}
+		CHECK(field.world->followedBot(bot).danger == car && field.info(bot).vehicle == car);
+		if (how == "left") {
+			for (int tick = 0; tick < 30 && field.info(bot).vehicle; ++tick) {
+				field.ticks(1, &bots);
+			}
+			CHECK(field.info(bot).alive && !field.info(bot).vehicle);
+		} else if (how == "dead") {
+			field.world->suicide(field.info(bot).soldier);
+			CHECK(!field.info(bot).alive);
+			CHECK(field.world->removePlayer(bot)); // and gone before the bots look: still dead
+		} else if (how == "gone") {
+			CHECK(field.world->removePlayer(bot));
+		} else if (how == "released") {
+			CHECK(bots.deactivate(bot));
+			CHECK(field.info(bot).vehicle == car);
+			CHECK(field.world->removePlayer(bot)); // what comes later is no bot's
+		}
+		CHECK(recorder.finish(field.world->ticks(), "time"));
+		const size_t decisions = file.with({"\"e\":\"decision\""}).size();
+		CHECK(decisions > 0 && decisions == file.with({"\"critical\":false,\"strike\":false,\"ordered\":true"}).size());
+		CHECK(file.with({"\"e\":\"ended\""}).size() == (how.empty() ? 0u : 1u));
+		CHECK(how.empty() || file.with({"\"e\":\"ended\"", "\"why\":\"" + how + "\"", "\"decisions\":" + std::to_string(decisions) + "}"}).size() == 1);
+	}
 }
 
 // BBChangeLandingCraft (0x1006f460) inside its vehicle: a passenger whose
@@ -6979,6 +7236,12 @@ TEST(Bots_GuidedPlanOnFoot)
 				 "weaponTemplate.setStrength Infantry 5"}) {
 			console.execute(line, out);
 		}
+		TelemetryFile file; // the reasons are kept only for it
+		telemetry::Settings wanted;
+		std::string error;
+		CHECK(telemetry::parseCategories("ai.anti_air", wanted, error));
+		telemetry::Recorder recorder(wanted);
+		CHECK(recorder.open(file.path.string(), {}, field.world->ticks()));
 		game::BotManager bots(*field.world, settings);
 		const int bot = field.world->addPlayer("Bot", 2, true);
 		field.world->setKit(bot, "test_kit", "us_light_soldier");
@@ -6986,14 +7249,20 @@ TEST(Bots_GuidedPlanOnFoot)
 		field.move(bot, 0, 0);
 		const int enemy = field.soldier(1, false, 0, 35);
 		int nearRounds = 0;
+		std::set<std::string> gates;
 		for (int tick = 0; tick < 30 * 8; ++tick) {
 			// The target 35 m ahead of the bot, then 10 m (within 0.9 minRange).
 			game::GameWorld::PlayerInfo self;
 			field.world->playerInfo(bot, self);
 			const bool close = tick >= 30 * 6;
+			field.world->setTelemetry(tick < 30 ? nullptr : &recorder);
+			CHECK(tick >= 30 || !game::BotManagerTestAccess::bot(bots, bot).gate.why);
 			field.move(enemy, self.position.x, self.position.z + (close ? 10.0f : 35.0f));
 			const int before = field.fired(bot);
 			bots.update(1 / 30.0f);
+			if (const char* why = game::BotManagerTestAccess::bot(bots, bot).gate.why) {
+				gates.insert(why);
+			}
 			field.world->tick(1 / 30.0f);
 			if (close && tick > 30 * 6 + 5) {
 				nearRounds += field.fired(bot) - before;
@@ -7003,6 +7272,8 @@ TEST(Bots_GuidedPlanOnFoot)
 		std::printf("  %s: %d rounds, %d of them within 0.9 minRange\n", system, field.fired(bot), nearRounds);
 		CHECK(wire ? field.fired(bot) > 0 : field.fired(bot) == 0);
 		CHECK(nearRounds == 0);
+		CHECK(gates.count("too_near") == 1);
+		CHECK(gates.count("allowed") == (wire ? 1u : 0u) && gates.count("no_lock") == (wire ? 0u : 1u));
 	}
 }
 

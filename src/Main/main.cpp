@@ -15,6 +15,7 @@
 //               [--director-mode interest|kills|kills-rotate] [--director-idle <seconds>] [--director-streak <seconds>]
 //               [--director-travel <seconds|off>]
 //               [--telemetry <categories>] [--telemetry-file <path>] [--telemetry-every <ticks>] [--telemetry-filter <conditions>]
+//               [--lab-disable synthetic_areas,nearest_flag_goal] (with --simulate: an experiment of tools/simlab)
 //               [--record-demo <name>] [--demo <file|name>] [--demo-stats <file>]
 //               [--log <file>] (everything printed, also in the file, each line with the time)
 //               [--director-first-person] [--follow-hud] [--demo-follow <player>] [--demo-first-person]
@@ -201,6 +202,7 @@ struct Options {
 	bool botsGiven = false;      // --bots given (a direct start from the menu takes it over the profile's)
 	int simulate = 0;            // --simulate N: run N seconds headless, then show the scores
 	uint32_t worldSeed = 0x759dc150; // GameWorld's own; BF2142_WORLD_SEED gives a local headless --simulate another
+	simreport::Disabled labDisabled; // --lab-disable: for a local headless --simulate alone (SimulationReport.h)
 	bool telemetryAsked = false; // --telemetry <categories>: write what bots and vehicles do (Game/Telemetry.h, docs/telemetry.md)
 	bool telemetryDetails = false; // one of the other three given
 	telemetry::Settings telemetrySettings; // --telemetry-every <ticks>, --telemetry-filter <conditions>
@@ -423,6 +425,13 @@ bool parseOptions(int argc, char** argv, Options& options)
 			options.view = options.screenshot.empty();
 		} else if (arg == "--console" && hasValue) {
 			options.console.push_back(argv[++i]);
+		} else if (arg == "--lab-disable" && hasValue) {
+			const std::optional<simreport::Disabled> disabled = simreport::parseDisabled(argv[++i]);
+			if (!disabled) {
+				std::fprintf(stderr, "--lab-disable: synthetic_areas, nearest_flag_goal or both with a comma, not \"%s\"\n", argv[i]);
+				return false;
+			}
+			options.labDisabled = *disabled;
 		} else if (arg == "--telemetry" && hasValue) {
 			std::string error;
 			if (!telemetry::parseCategories(argv[++i], options.telemetrySettings, error)) {
@@ -655,6 +664,11 @@ bool parseOptions(int argc, char** argv, Options& options)
 	if (options.telemetryAsked && (options.host || options.hostServer || options.dedicated || !options.connect.empty() || !options.joinServer.empty()
 		|| !options.screenshot.empty() || !options.keys.empty() || (!options.view && options.simulate <= 0))) {
 		std::fprintf(stderr, "--telemetry: only for a game of our own, in a window or with --simulate\n");
+		return false;
+	}
+	if (options.labDisabled.any() && (options.simulate <= 0 || options.view || !options.menu.empty() || !options.demo.empty() || options.host || options.hostServer || options.dedicated
+		|| !options.connect.empty() || !options.joinServer.empty() || !options.screenshot.empty() || !options.keys.empty())) {
+		std::fprintf(stderr, "--lab-disable: only for a game of our own without a window, with --simulate\n");
 		return false;
 	}
 	// Every window has sound, not only --view's: --menu, --play, --connect and
@@ -4161,6 +4175,8 @@ int runGame(Options& options, Session& session)
 
 	// The bots' settings (AI/AIBehaviours.ai, AI/AIDefault.ai).
 	game::BotSettings botSettings;
+	botSettings.syntheticAreas = !options.labDisabled.syntheticAreas;
+	botSettings.nearestFlagGoal = !options.labDisabled.nearestFlagGoal;
 	// The AI's random numbers, made at its start before the scripts
 	// (0x10001740 -> 0x100309a0): seeded from the clock, but for
 	// --simulate's measured rounds (Bots.h, botRandomSeed).
@@ -10360,6 +10376,7 @@ int runGame(Options& options, Session& session)
 			conditions.worldSeed = options.worldSeed;
 			conditions.aiSeed = aiSeed;
 			conditions.spawnSeed = spawnSeed;
+			conditions.disabled = options.labDisabled.text();
 			const std::string path = telemetryPath(options.telemetryFile);
 			if (!telemetry::openForRound(roundTelemetry, options.telemetrySettings, options.view, path, conditions, round.ticks())) {
 				return 1;
@@ -11169,6 +11186,7 @@ int runGame(Options& options, Session& session)
 				}
 			}
 			start.enhanced = enhancedSettings.enabled;
+			start.disabled = options.labDisabled.text();
 			start.loadMs = std::chrono::duration<double, std::milli>(simulationStart - g_programStart).count();
 			simreport::print(simreport::startLine(start));
 		}

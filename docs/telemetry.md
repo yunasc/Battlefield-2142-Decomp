@@ -15,7 +15,7 @@ bf2142 --game "$G" +level Cerbere_Landing +gameMode gpm_sp +mapSize 16 --bots 15
 
 | Option | |
 |---|---|
-| `--telemetry <categories>` | Any of `ai.navigation`, `vehicle`, `damage`, `ai.combat`, `spawn`, separated by commas. |
+| `--telemetry <categories>` | Any of `ai.navigation`, `vehicle`, `damage`, `ai.combat`, `spawn`, `ai.anti_air`, `ai.bail_out`, separated by commas. |
 | `--telemetry-file <path>` | A file that isn't there yet (default `telemetry-<time>.jsonl` in the working directory). The rounds after the first in one session go to `<name>-2.jsonl`, `<name>-3.jsonl`. |
 | `--telemetry-every <ticks>` | How often `state` and `move` are written, 1 to 9999 (default 30, a second). Everything else is written when it happens. |
 | `--telemetry-filter <conditions>` | `player=<id>`, `object=<id>`, `team=<0-2>`, `type=<template>` (without case; a last `*` for any end), separated by commas. Several of one kind: any of them; different kinds: all of them. It tests what the line is *about* (the victim, not the attacker). |
@@ -34,7 +34,7 @@ second), `c` (the category) and `e` (the event). The recording's own lines have
 
 | `e` | |
 |---|---|
-| `begin` | First. `v` (1), `hz`, `categories`, `every`, `filter`, `level`, `mode`, `size`, `enhanced`, `world_seed`, `ai_seed`, `spawn_seed`. Before the first tick. |
+| `begin` | First. `v` (1), `hz`, `categories`, `every`, `filter`, `level`, `mode`, `size`, `enhanced`, `world_seed`, `ai_seed`, `spawn_seed`; `disabled` only in an experiment with `--lab-disable`. Before the first tick. |
 | `control_point` | One for each: `point`, `team`, `x`, `y`, `z`, `radius`, as they are at `start`. Later owners aren't recorded. |
 | `start` | Everyone has joined. `--simulate`'s ticks count from here. |
 | `end` | Last. `reason` (`time`, `next_map`, `closed`), `lines` (those before it). |
@@ -126,6 +126,36 @@ Titan silos, drones, sentry guns and commander strikes don't come through here.
 | `join`, `left` | A player: `created`, `ai`. |
 | `soldier` | Spawned: `player`, `created`, place, `vehicle` when straight into one. |
 | `vehicle` | From a spawner: `spawner`, `control_point`, place. |
+
+### ai.anti_air
+
+Why bots do or don't shoot at aircraft. An aircraft is a vehicle whose AI template is `ITAir`, with somebody in
+it; a Titan isn't one. Written when something in it changes, not every tick.
+
+| `e` | |
+|---|---|
+| `engage` | A bot whose target sits in an enemy aircraft: `seat`, `target`, `target_object`, `target_type`, `distance` (now), `weapon`, `lockable` (a lock-on weapon is up), `lock` (`none`, `tracking`, `locked`), `lock_target` (what the lock is on: not always the target) and `gate`. `target` `null`: over; `why` `dead`, `gone` or `released` (below) for the bot itself. |
+| `shot` | A weapon of a bot with such an engagement **really went off**: `seat`, `weapon`, `target_object`. Written as it fires, one line a firing like `ai.combat`'s; that it was aimed at the target it doesn't say. |
+| `launch` | A heat seeker fired, by anyone (`ai`) and at anything: `weapon` (the one that fired), `projectile`, `lock_target`, and `locked_on`, what it chases from the start (`null`: the lock wasn't closed). |
+| `exposed` | An aircraft: the closest an enemy's `lock` on it is, and whether an enemy's seeker is `chased` after it. `lock` `null`: nobody in it any more. As the bots look, before the world's tick: an aircraft left in the same tick as a `launch` is still open there. |
+
+`gate` is what kept the trigger up when the bot last ran its fire plan. **`allowed` is leave to fire, not a shot:** the
+weapon may still be cooling or between two rounds, so count `shot` and `launch`. The first that holds, in this order:
+`weapon_not_in_hand`; `not_in_sight`; `too_near`, `too_far`; for a guided weapon on foot `no_lock`, `lock_tracking`, `off_aim`; for any other
+`overheated`, `blast` (an explosive that could catch a friend or has no clear way, and 10 s after for a soldier), `off_aim`, `mate_in_line`, `pose` (just changed), `waiting` (the reaction time at a new target, or after a mate crossed). `too_far` is also a target no arc reaches. `no_rounds` (an empty magazine) goes before all.
+`null`: the plan with the trigger didn't run for a second: another behaviour, a seat without a gun, or a pilot, whose attack runs have a plan of their own.
+
+### ai.bail_out
+
+A bot in a vehicle in danger: its hull at 0.4 or less (`critical`, where retail's bots call "bail out"), over 4 s in a commander's
+strike (`strike`), or told by a human to get out (`ordered`).
+
+| `e` | |
+|---|---|
+| `decision` | **A wish, no exit yet.** Each time the bot weighs its seats (`BBChange`) in danger: `health` (0 to 1), `aboard`, the three reasons, `choice` (`out`, `seat`, `vehicle`: another one, `stay`), `leave` and `current` (what the way out and its seat are worth), `urgency` (of the change) and `behaviour` with `behaviour_urgency` (what then ran: with anything but `Change` the wish came to nothing). |
+| `ended` | What became of it, written as it happens: `why`, `ticks` since the first decision, `decisions`. `left`: **got out of that vehicle alive** (or the vehicle went from under it; `vehicle`'s `leave` says which). `dead`: died in it. `over`: no danger at a later look, still in it. `gone`: left the round while in it. `released`: a script took it from the bots (`deactivate`), it plays on. None before `end`: still in it as the recording ended. |
+
+A bot that dies before it weighs its seats has no line here: `damage`'s `death` has them all.
 
 ## Reading it
 

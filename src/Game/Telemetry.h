@@ -19,7 +19,7 @@
 
 namespace dice::hfe::telemetry {
 
-enum class Category : uint32_t { AiNavigation = 1, Vehicle = 2, Damage = 4, AiCombat = 8, Spawn = 16 };
+enum class Category : uint32_t { AiNavigation = 1, Vehicle = 2, Damage = 4, AiCombat = 8, Spawn = 16, AiAntiAir = 32, AiBailOut = 64 };
 
 struct Settings {
 	uint32_t categories = 0; // Category bits
@@ -58,6 +58,7 @@ struct Conditions {
 	int size = 0;
 	bool enhanced = false;
 	uint32_t worldSeed = 0, aiSeed = 0, spawnSeed = 0;
+	std::string disabled; // --lab-disable's; said only when there are any
 };
 
 class Recorder {

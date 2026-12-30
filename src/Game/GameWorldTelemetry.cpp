@@ -174,4 +174,40 @@ void GameWorld::recordShot(const Player& player, const std::string& weapon, bool
 		.text("type", type).id("seat", player.vehicle ? player.seat : -1).text("weapon", weapon).flag("gadget", gadget);
 }
 
+void GameWorld::recordLaunch(const Player& player, const Projectile& round, const std::string& weapon)
+{
+	const uint32_t shooter = player.vehicle ? player.vehicle : player.object;
+	const std::string_view type = typeOf(m_objects.find(shooter));
+	m_telemetry->event(Category::AiAntiAir, "launch", m_ticks, {player.id, shooter, player.team, type})
+		.id("player", player.id).integer("team", player.team).flag("ai", player.ai).object("object", shooter)
+		.text("type", type).id("seat", player.vehicle ? player.seat : -1).text("weapon", weapon)
+		.text("projectile", round.settings->name).object("lock_target", player.lock.target).object("locked_on", round.lockedOn);
+}
+
+void GameWorld::recordAirShot(const Player& player, const std::string& weapon)
+{
+	const auto bot = m_followedBots.find(player.id);
+	if (bot == m_followedBots.end() || !bot->second.airTarget) {
+		return;
+	}
+	const uint32_t shooter = player.vehicle ? player.vehicle : player.object;
+	const std::string_view type = typeOf(m_objects.find(shooter));
+	m_telemetry->event(Category::AiAntiAir, "shot", m_ticks, {player.id, shooter, player.team, type})
+		.id("player", player.id).integer("team", player.team).object("object", shooter).text("type", type)
+		.id("seat", player.vehicle ? player.seat : -1).text("weapon", weapon).object("target_object", bot->second.airTarget);
+}
+
+void GameWorld::endDanger(int player, const char* why)
+{
+	const auto it = m_followedBots.find(player);
+	if (it == m_followedBots.end() || !it->second.danger) {
+		return;
+	}
+	FollowedBot& bot = it->second;
+	m_telemetry->event(Category::AiBailOut, "ended", m_ticks, {player, bot.danger, bot.team, bot.type})
+		.id("player", player).integer("team", bot.team).object("object", bot.danger).text("why", why)
+		.integer("ticks", m_ticks - bot.dangerSince).integer("decisions", bot.dangerDecisions);
+	bot.danger = 0;
+}
+
 } // namespace dice::hfe::game

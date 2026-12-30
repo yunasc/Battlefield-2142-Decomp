@@ -613,6 +613,10 @@ struct BotSettings {
 	// enhanced.cornerSteer (off by default), also read live: see BotManager::drive.
 	const bool* cornerSteer = nullptr;
 	bool cornerSteering() const { return enhanced && *enhanced && cornerSteer && *cornerSteer; }
+	// --lab-disable's two, for simlab's rounds only: the areas ensureAreas makes for a level without
+	// authored ones, and the nearest point as a bot's goal when its side has no order for it (updateGoal).
+	bool syntheticAreas = true;
+	bool nearestFlagGoal = true;
 	float skill = 0.4f;   // aiSettings.setBotSkill (0..1)
 	int maxBots = 16;     // aiSettings.setMaxNBots
 	std::vector<std::string> behaviours; // by id (aiSettings.setBehaviour)
@@ -1210,6 +1214,20 @@ private:
 		float firedAt = -1e9f; // +0xc0: the bot's last round (slot 0x314, 0x10097a60); hearing waits 1.5 s
 		// Fire.
 		int target = -1;
+		// The telemetry's (recordBots), read by nothing else: what kept the trigger up at the last run
+		// of the fire plan ("allowed": nothing did, which is no shot yet), and what changeUrgency chose in danger, till think() has it.
+		struct TriggerGate {
+			const char* why = nullptr;
+			uint32_t target = 0; // the vehicle aimed at
+			uint32_t tick = 0;
+		} gate;
+		struct BailOutChoice {
+			bool critical = false, strike = false, ordered = false;
+			float health = 0, leave = 0, current = 0;
+			int aboard = 0;
+			const char* choice = "";
+		};
+		std::optional<BailOutChoice> bailOut;
 		int weaponSlot = 0;
 		// At a seat: the chosen one of the seat's weapons (an index into its
 		// SeatLayout::weapons, -1 the active one).
@@ -1814,7 +1832,7 @@ private:
 	float goalObjectUrgency(const Bot& bot, const GameWorld::PlayerInfo& self) const;
 	// The guided weapons' plan on foot (0x10078570): whether its trigger is
 	// held (see Bots.cpp); `guidance` the weapon's guidanceKind.
-	bool guidedFire(const Bot& bot, const GameWorld::PlayerInfo& self, const WeaponAi& weapon, int guidance,
+	const char* guidedRefusal(const Bot& bot, const GameWorld::PlayerInfo& self, const WeaponAi& weapon, int guidance,
 		const Known& known, bool inSight, const physics::Vec3& look, const physics::Vec3& toTarget) const;
 	// The guided plan's order spot (0x10078570; see Bots.cpp): whether it
 	// walks there while it fights, and the spot.
@@ -2165,10 +2183,32 @@ private:
 		std::string route = "none";
 		ai::Vec3 goal;
 		int target = -1;
+		// ai.anti_air's engage, as last written.
+		struct Engagement {
+			uint32_t object = 0, target = 0; // 0: none
+			int seat = -1, weapon = -1;
+			bool lockable = false;
+			int lock = 0; // WeaponLockInfo::state
+			uint32_t lockTarget = 0;
+			std::string_view gate; // a literal; empty: the plan with the trigger didn't run
+			auto tied() const { return std::tie(object, target, seat, weapon, lockable, lock, lockTarget, gate); }
+		} engagement;
 		telemetry::Subject subject(int id) const { return {id, object, team, type}; }
 	};
 	std::map<int, RecordedBot> m_recordedBots;
+	struct RecordedAircraft {
+		std::string type;
+		int team = 0;
+		int lock = 0; // the closest any enemy's lock on it is: WeaponLockInfo::state
+		bool chased = false;
+	};
+	std::map<uint32_t, RecordedAircraft> m_recordedAircraft; // those with somebody aboard at the last tick
+	bool recording(telemetry::Category category) const { return m_world.recorder() && m_world.recorder()->on(category); }
+	bool isAircraft(uint32_t vehicle) const;
 	void recordBots();
+	void recordAircraft();
+	void recordEngagement(int id, const Bot& bot, const GameWorld::PlayerInfo& self, RecordedBot& was);
+	void recordBailOut(Bot& bot, const GameWorld::PlayerInfo& self, const ai::VehicleSetup& setup, int running);
 	// enhanced.botThreat: each player's kills of the last 60 s (their times) and its kill count at the last
 	// update; threat() weighs a target by them.
 	std::map<int, std::vector<float>> m_killTimes;

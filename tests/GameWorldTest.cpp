@@ -6454,6 +6454,54 @@ TEST(GameWorld_LockedShotCallsOutOnce)
 	CHECK(away == 1 && heard == 1);
 }
 
+// --telemetry ai.anti_air: a heat seeker's launch, with what the lock looked at and what the round chases.
+TEST(GameWorld_TelemetryTellsWhatASeekerIsLaunchedAt)
+{
+	TelemetryFile file;
+	telemetry::Settings settings;
+	std::string error;
+	CHECK(telemetry::parseCategories("ai.anti_air", settings, error));
+	telemetry::Recorder out(settings); // before the world, which holds it
+	Range range;
+	range.templates.registerType(8, "SimpleObject");
+	world::ObjectTemplate* launcher = range.templates.find("eu_ar_rifle");
+	launcher->settings()["target.targetSystem"] = "TSHeatSeeking";
+	launcher->settings()["target.maxDistance"] = "450";
+	launcher->settings()["target.lockAngle"] = "10";
+	launcher->settings()["target.lockDelay"] = "1.5";
+	world::ObjectTemplate* round = range.templates.create("GenericProjectile", "seeker");
+	round->components().push_back("SeekClosestTargetComp");
+	round->settings()["seek.targetType"] = "TTHeat";
+	launcher->settings()["projectileTemplate"] = "seeker";
+	world::ObjectTemplate* jet = range.templates.create("SimpleObject", "jet");
+	jet->children().push_back({"HeatObject", {}, {}});
+	range.templates.create("SimpleObject", "HeatObject")->settings()["targetType"] = "TTHeat";
+	CHECK(range.world->spawnPlayer(2) != nullptr);
+	CHECK(out.open(file.path.string(), {}, range.world->ticks()));
+	range.world->setTelemetry(&out);
+	game::GameWorld::PlayerInfo info;
+	range.world->playerInfo(range.world->localPlayer(), info);
+	world::Object* enemy = range.objects.create(jet, {info.position.x, info.position.y + 1.6f, info.position.z + 300});
+	enemy->setTeam(1);
+	const auto shoot = [&](int wait) {
+		range.world->setPlayerInput({});
+		for (int i = 0; i < wait; ++i) {
+			range.world->tick(1 / 30.0f);
+		}
+		game::SoldierInput input;
+		input.fire = true;
+		range.world->setPlayerInput(input);
+		range.world->tick(1 / 30.0f);
+	};
+	shoot(2); // the lock is still closing
+	shoot(60);
+	CHECK(out.finish(range.world->ticks(), "time"));
+	const std::string at = "\"lock_target\":" + std::to_string(enemy->id());
+	CHECK(file.with({"\"e\":\"launch\"", "\"ai\":false", "\"weapon\":\"eu_ar_rifle\",\"projectile\":\"seeker\""}).size() == 2);
+	CHECK(file.with({"\"e\":\"launch\"", at + ",\"locked_on\":null}"}).size() == 1);
+	CHECK(file.with({"\"e\":\"launch\"", at + ",\"locked_on\":" + std::to_string(enemy->id()) + "}"}).size() == 1);
+}
+
 // The lock-on update's candidate (0x005e1b30 -> 0x004cf290): the nearest
 // target object in the cone. The team filter takes only a root with a
 // control object (0x0042b2f0, 0x004cf337 .. 0x004cf38b): an empty vehicle
