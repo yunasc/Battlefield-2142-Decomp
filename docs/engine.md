@@ -14555,6 +14555,15 @@ steps clear of obstacles at knee and chest height and half a metre to either
 side, under 40 degrees, out of water), from the mesh after the mesh's way to
 its point nearest the goal, onto the mesh when the goal is on it
 (`BotManager::groundWalk`); infantry no longer pass over off-mesh silos.
+Where the mesh does cover a silo it runs on under it (the mode puts the silos
+there), and retail's sidestep leaves silos out (0x100e6656: neither a Mobile
+part nor ITObstacle), so a way across one ran into its side, failed after 10 s
+and was planned the same again. With `enhanced.botTitan` the infantry heads for
+the corners of the silo's vehicle collision outline instead, the shorter way
+round that is clear on the mesh, from 4 m off it (`BotManager::roundSilo`; from
+further the detour led into crates and covers the mesh doesn't have, as at
+Operation_Imra's silo 201); a move to the silo itself still goes straight at it.
+`BF2142_SILO_SWEEP=1` runs the walk round every silo of the Remaster's Titan maps.
 The same holds outside Titan mode: each level ships one infantry mesh, made
 for its 16-player layout, and the bigger layouts put spawns and points off
 it. Cerbere_Landing's gpm_cq 32 has every PAC spawn (the Harbor's, z -190..-250)

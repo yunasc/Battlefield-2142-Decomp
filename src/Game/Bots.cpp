@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <numeric>
 #include <sstream>
+#include <tuple>
 
 namespace dice::hfe::game {
 
@@ -1937,6 +1938,11 @@ void BotManager::update(float seconds)
 	++m_tick;
 	m_meshRaysLeft = kMeshRaysPerTick;
 	applyTitanJobs(); // enhanced.botAsyncPaths: the fields due this tick
+	if (!m_settings.titanPlay()) {
+		m_siloOutlines.clear();
+	} else if (m_tick % 30 == 1) { // they stand still; once a second follows a new round
+		outlineSilos();
+	}
 	if (enabled()) {
 		population(); // AIMain's kick and fill (BotsSquad.cpp), before the lists are taken
 	}
@@ -8568,6 +8574,194 @@ ai::SidestepSense BotManager::sidestepSense(const Bot& bot, const physics::Vec3&
 	return sense;
 }
 
+namespace {
+
+// Across the ground: > 0 with c to the left of a -> b (x right, z up).
+float side(const physics::Vec3& a, const physics::Vec3& b, const physics::Vec3& c)
+{
+	return (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+}
+
+// The convex outline of `points` across the ground, counter-clockwise.
+std::vector<physics::Vec3> outline(std::vector<physics::Vec3> points)
+{
+	if (points.empty()) {
+		return points;
+	}
+	std::sort(points.begin(), points.end(), [](const physics::Vec3& a, const physics::Vec3& b) { return std::tie(a.x, a.z) < std::tie(b.x, b.z); });
+	std::vector<physics::Vec3> hull;
+	for (int pass = 0; pass < 2; ++pass) {
+		const size_t base = hull.size();
+		for (const physics::Vec3& p : points) {
+			while (hull.size() >= base + 2 && side(hull[hull.size() - 2], hull.back(), p) <= 0) {
+				hull.pop_back();
+			}
+			hull.push_back(p);
+		}
+		hull.pop_back(); // the other pass's first
+		std::reverse(points.begin(), points.end());
+	}
+	return hull;
+}
+
+// A convex outline's edges moved `by` outwards, met again at its corners. Empty when it has no inside (points
+// in a line) or a corner so sharp (under 26 degrees) that they would meet far off, or never.
+std::vector<physics::Vec3> widened(const std::vector<physics::Vec3>& hull, float by)
+{
+	std::vector<physics::Vec3> out;
+	if (hull.size() < 3) {
+		return out;
+	}
+	const auto normal = [&](size_t i) {
+		const physics::Vec3 d = hull[(i + 1) % hull.size()] - hull[i];
+		return physics::Vec3 {d.z, 0, -d.x} * (1 / std::sqrt(horizontal2(d)));
+	};
+	for (size_t i = 0; i < hull.size(); ++i) {
+		const physics::Vec3 a = normal((i + hull.size() - 1) % hull.size()), b = normal(i);
+		const float open = 1 + a.x * b.x + a.z * b.z;
+		if (!(open >= 0.1f)) { // (an edge of no length: not a number)
+			return {};
+		}
+		out.push_back(hull[i] + (a + b) * (by / open));
+	}
+	return out;
+}
+
+bool within(const std::vector<physics::Vec3>& hull, const physics::Vec3& p)
+{
+	for (size_t i = 0; i < hull.size(); ++i) {
+		if (side(hull[i], hull[(i + 1) % hull.size()], p) <= 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Whether a -> b passes through a convex outline (Cyrus-Beck; along an edge doesn't).
+bool crosses(const std::vector<physics::Vec3>& hull, const physics::Vec3& a, const physics::Vec3& b)
+{
+	float in = 0, out = 1;
+	for (size_t i = 0; i < hull.size(); ++i) {
+		const float from = side(hull[i], hull[(i + 1) % hull.size()], a), to = side(hull[i], hull[(i + 1) % hull.size()], b);
+		if (from <= 0 && to <= 0) {
+			return false;
+		}
+		if (from <= 0) {
+			in = std::max(in, from / (from - to));
+		} else if (to <= 0) {
+			out = std::min(out, from / (from - to));
+		}
+	}
+	return in + 0.001f < out;
+}
+
+// A point within a convex outline moved out to its nearest edge.
+physics::Vec3 outside(const std::vector<physics::Vec3>& hull, const physics::Vec3& p)
+{
+	if (!within(hull, p)) {
+		return p;
+	}
+	float nearest = 1e9f;
+	physics::Vec3 at = p;
+	for (size_t i = 0; i < hull.size(); ++i) {
+		const physics::Vec3 d = hull[(i + 1) % hull.size()] - hull[i];
+		const float length = std::sqrt(horizontal2(d)), off = side(hull[i], hull[i] + d, p) / length;
+		if (off < nearest) {
+			nearest = off;
+			at = p + physics::Vec3 {d.z, 0, -d.x} * (off / length);
+		}
+	}
+	return at;
+}
+
+} // namespace
+
+bool siloOutline(const std::vector<physics::Vec3>& points, SiloOutline& out)
+{
+	constexpr float kBody = 0.35f, kCorner = 0.7f; // his spheres are 0.25 m; the corners he heads for a little further out
+	constexpr float kNear = 4; // from further off the straight way stays: the statics by it aren't all in the mesh either
+	out = SiloOutline();
+	for (const physics::Vec3& v : points) {
+		out.low = std::min(out.low, v.y);
+		out.high = std::max(out.high, v.y);
+	}
+	out.solid = outline(points);
+	out.body = widened(out.solid, kBody);
+	out.corners = widened(out.solid, kCorner);
+	out.near = widened(out.solid, kNear);
+	return !out.near.empty();
+}
+
+void BotManager::outlineSilos()
+{
+	m_siloOutlines.clear();
+	for (const GameWorld::SiloInfo& silo : m_world.missileSilos()) {
+		const world::Object* o = m_world.objects().find(silo.object);
+		std::vector<physics::Vec3> solid = o && o->objectTemplate() ? m_world.vehicleLodVertices(*o->objectTemplate()) : std::vector<physics::Vec3>();
+		if (solid.empty()) {
+			continue;
+		}
+		const physics::Mat3 turn = physics::Mat3::fromYawPitchRoll({o->rotation().x, o->rotation().y, o->rotation().z});
+		for (physics::Vec3& v : solid) {
+			v = silo.position + turn.transform(v);
+		}
+		if (SiloOutline out; siloOutline(solid, out)) {
+			m_siloOutlines.push_back(std::move(out));
+		}
+	}
+}
+
+physics::Vec3 BotManager::roundSilo(const Bot& bot, const physics::Vec3& at, const physics::Vec3& point) const
+{
+	for (const SiloOutline& silo : m_siloOutlines) {
+		if (at.y > silo.high || at.y + 1.7f < silo.low || !within(silo.near, at)) {
+			continue;
+		}
+		const std::vector<physics::Vec3>&body = silo.body, &corners = silo.corners;
+		// The waypoint, or the first after it that doesn't lie under the silo.
+		physics::Vec3 to = point;
+		const std::vector<ai::Waypoint>& way = bot.follower.waypoints();
+		for (size_t i = bot.follower.current() + 1; i < way.size() && within(silo.solid, to); ++i) {
+			to = fromAi(way[i].p);
+		}
+		// Pressed against it, a man (or a spot by it) counts from the outline's edge.
+		const physics::Vec3 from = outside(body, at), end = outside(body, to);
+		if (within(silo.solid, to) || !crosses(body, from, end)) {
+			return to; // the move's end is the silo itself, or nothing in between
+		}
+		const auto clear = [&](const physics::Vec3& a, const physics::Vec3& b) {
+			const physics::Vec3 up {a.x, at.y, a.z};
+			return ai::meshRaycast(*m_navMesh, toAi(up), toAi({b.x, at.y, b.z}), nullptr, -1);
+		};
+		const size_t n = corners.size();
+		float shortest = 1e9f;
+		physics::Vec3 next = to;
+		for (const size_t step : {size_t(1), n - 1}) {
+			for (size_t first = 0; first < n; ++first) {
+				if (horizontal2(corners[first] - at) < 0.3f * 0.3f || crosses(body, from, corners[first])) { // not the one he is at
+					continue;
+				}
+				float length = std::sqrt(horizontal2(corners[first] - from));
+				size_t i = first;
+				bool open = clear(from, corners[first]);
+				for (size_t k = 1; open && k < n && crosses(body, corners[i], end); ++k) {
+					const size_t j = (i + step) % n;
+					length += std::sqrt(horizontal2(corners[j] - corners[i]));
+					open = clear(corners[i], corners[j]);
+					i = j;
+				}
+				length += std::sqrt(horizontal2(end - corners[i]));
+				if (open && length < shortest) {
+					shortest = length;
+					next = corners[first];
+				}
+			}
+		}
+		return next;
+	}
+	return point;
+}
+
 bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& to, int goalId, float seconds,
 	SoldierInput& input, float radius, uint32_t object)
 {
@@ -8617,7 +8811,7 @@ bool BotManager::steer(Bot& bot, const GameWorld::PlayerInfo& self, const physic
 				input.jump = true;
 			}
 			if (steer.ok) {
-				point = fromAi(steer.point);
+				point = roundSilo(bot, self.position, fromAi(steer.point));
 				// The steering with its sidestep round vehicles (0x100ce860):
 				// a goal inside one's room, the bot as close as it gets,
 				// ends the move (InfanteryMoveTo stops, 0x100e6120).

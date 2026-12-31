@@ -858,8 +858,18 @@ struct BotSettings {
 	WeaponAi weapon(const std::string& name) const;
 };
 
+// Something solid's collision across the ground, convex: as it is, and widened for a man's body, for the
+// corners he takes round it and for how near he starts (BotManager::roundSilo).
+struct SiloOutline {
+	float low = 1e9f, high = -1e9f;
+	std::vector<physics::Vec3> solid, body, corners, near;
+};
+// From its points in the world; false when they enclose nothing to walk round (seen from above in a line, or nearly).
+bool siloOutline(const std::vector<physics::Vec3>& points, SiloOutline& out);
+
 class BotManager {
 public:
+	const std::vector<SiloOutline>& siloOutlines() const { return m_siloOutlines; }
 	BotManager(GameWorld& world, BotSettings settings);
 	// With $BF2142_BOT_STATS set, prints how long the bots ran each
 	// behaviour and how far they drove each vehicle.
@@ -1851,6 +1861,12 @@ private:
 	// which the sidestep doesn't step round.
 	bool steer(Bot& bot, const GameWorld::PlayerInfo& self, const physics::Vec3& to, int goalId, float seconds,
 		SoldierInput& input, float radius = 0, uint32_t object = 0);
+	// enhanced.botTitan (not retail): gpm_ti's missile silos aren't in the infantry mesh and the
+	// sidestep leaves them out (0x100e6656), so a way across one runs into its side. The follower's
+	// `point`, or the next corner of the silo's outline on the shorter clear way round to it.
+	physics::Vec3 roundSilo(const Bot& bot, const physics::Vec3& at, const physics::Vec3& point) const;
+	std::vector<SiloOutline> m_siloOutlines; // empty without enhanced.botTitan
+	void outlineSilos();
 	// enhanced.botOffMesh, and enhanced.botTitan in gpm_ti (not retail): a level has one infantry mesh,
 	// made for its 16-player (or Conquest/Co-op) layout; the bigger layouts and Titan mode place spawns,
 	// bases and points off it (Cerbere_Landing's 32 and 64 PAC spawns at z -200..-250 lie south of
