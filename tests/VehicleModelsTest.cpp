@@ -4746,18 +4746,8 @@ TEST(Vehicles_ParachuteCanopyDeploysIdlesAndCollapses)
 	body = g.objects.find(me.soldier);
 	std::fprintf(stderr, "  the body: %.1f m up, a second on %.1f m\n", from, body ? body->position().y : -1.0f);
 	CHECK(body && body->position().y < from - 3);
-	// It wore its kit down; landed, the kit lies by it (stepCorpses).
-	g.run(5);
-	const std::vector<uint32_t> kits = g.world->droppedKits();
-	body = g.objects.find(me.soldier);
-	const world::Object* kit = g.objects.find(me.kit);
-	CHECK(me.kit && std::find(kits.begin(), kits.end(), me.kit) != kits.end());
-	CHECK(body && kit);
-	if (body && kit) {
-		const float apart = std::hypot(kit->position().x - body->position().x, kit->position().z - body->position().z);
-		std::fprintf(stderr, "  the kit lies %.1f m from the body\n", apart);
-		CHECK(apart < 3);
-	}
+	// The kit went with the seat's died exit (0x005cef04 -> 0x0058a590).
+	CHECK(me.kit && !g.objects.find(me.kit) && g.world->droppedKits().empty());
 }
 
 // A drop pod whose rider dies in flight: the rider is hidden in it, so the
@@ -4837,18 +4827,36 @@ TEST(Vehicles_PodRiderKilledInFlightFallsOut)
 	CHECK(podVelocity.y > 5);
 	CHECK(top > out.y + 1.5f);
 	CHECK(body && body->position().y < top - 3);
-	// It wore its kit out of the pod; landed, the kit lies by it.
-	g.run(4);
-	const std::vector<uint32_t> kits = g.world->droppedKits();
-	body = g.objects.find(me.soldier);
-	const world::Object* kit = g.objects.find(me.kit);
-	CHECK(me.kit && std::find(kits.begin(), kits.end(), me.kit) != kits.end());
-	CHECK(body && kit);
-	if (body && kit) {
-		const float apart = std::hypot(kit->position().x - body->position().x, kit->position().z - body->position().z);
-		std::fprintf(stderr, "  the kit lies %.1f m from the body, %.1f m up\n", apart, kit->position().y);
-		CHECK(apart < 3);
+	// The kit went with the seat's died exit, before the hidden rider's test
+	// (0x005cef04, 0x005cef07).
+	CHECK(me.kit && !g.objects.find(me.kit) && g.world->droppedKits().empty());
+}
+
+// Leaving the game under a canopy: the kit doesn't outlive the player.
+TEST(Vehicles_LeavingUnderAParachuteTakesTheKit)
+{
+	if (!gameDir()) {
+		return;
 	}
+	Garage g(gameDir());
+	if (!g.loaded) {
+		return;
+	}
+	g.start("supply_crate", {50, 0.5f, 50}, 0.5f);
+	g.animate();
+	CHECK(g.world->spawnPlayer(2));
+	game::GameWorld::PlayerInfo me;
+	g.world->playerInfo(g.world->localPlayer(), me);
+	g.world->setSoldierPosition(me.soldier, {0, 60, 0});
+	game::SoldierInput nine;
+	nine.selectItem = 9;
+	g.drive({}, 1.5f);
+	g.drive(nine, 1 / 30.0f);
+	g.run(1);
+	CHECK(g.world->parachutes().size() == 1 && g.objects.find(me.kit));
+	CHECK(g.world->removePlayer(me.id));
+	g.run(20);
+	CHECK(g.world->parachutes().empty() && !g.objects.find(me.kit) && g.world->droppedKits().empty());
 }
 
 // The parachute's room (0x005e45e0 / 0x006f2760): the round's collision
@@ -11239,6 +11247,77 @@ TEST(Vehicles_DeployedSentryGunFires)
 	g.run(1.5f);
 	const auto after = g.world->objectAnimation(sentry);
 	CHECK(std::find(after.begin(), after.end(), "stand") != after.end());
+}
+
+// The shipped sentry gun with its owner gone: it fights on with no one to
+// credit, then goes 5 s after his kit's 30 (the deployer's own defaults).
+TEST(Vehicles_SentryGunGoesWithItsOwnersKit)
+{
+	if (!gameDir()) {
+		return;
+	}
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		Garage g(gameDir(), mod);
+		world::ObjectTemplate* kit = g.loaded ? g.templates.find("EU_Assault") : nullptr;
+		CHECK(kit && g.templates.find("Unl_Deployer_Sentrygun") && g.templates.find("eu_sentrygun"));
+		if (!kit) {
+			continue;
+		}
+		kit->children() = {{"eu_ar_rifle", {}, {}}, {"Unl_Deployer_Sentrygun", {}, {}}};
+		world::ObjectTemplate* point = g.templates.create("ControlPoint", "garage_cp_pac");
+		point->settings()["controlPointId"] = "1";
+		point->settings()["team"] = "1";
+		point->settings()["unableToChangeTeam"] = "1";
+		g.objects.create(point, {200, 0, 0});
+		g.objects.create(g.templates.find("garage_sp"), {0, 0, 25}, {180, 0, 0})->setControlPointId(1);
+		g.start("eu_fav", {30, 2, 30});
+		const int enemy = g.world->addPlayer("Pac", 1, true);
+		const int mate = g.world->addPlayer("Mate", 2, true);
+		CHECK(g.world->spawnPlayer(2) != nullptr);
+		const int owner = g.world->localPlayer();
+		g.run(1);
+		CHECK(g.world->spawnSoldier(enemy) && g.world->spawnSoldier(mate));
+		game::GameWorld::PlayerInfo info;
+		CHECK(g.world->playerInfo(enemy, info) && info.alive);
+		g.world->setSoldierPosition(info.soldier, {0, 0, -400});
+		CHECK(g.world->playerInfo(mate, info));
+		g.world->setSoldierPosition(info.soldier, {0, 0, -420});
+		g.run(1);
+		game::SoldierInput take;
+		take.selectItem = 5;
+		g.drive(take, 1.5f);
+		game::SoldierInput fire;
+		fire.fire = true;
+		g.drive(fire, 0.1f);
+		g.drive({}, 2.5f);
+		const auto sentries = [&] {
+			return std::count_if(g.objects.objects().begin(), g.objects.objects().end(),
+				[](const auto& o) { return o->objectTemplate() && o->objectTemplate()->name() == "eu_sentrygun"; });
+		};
+		CHECK(sentries() == 1);
+		CHECK(g.world->playerInfo(owner, info));
+		const uint32_t worn = info.kit;
+		CHECK(g.world->removePlayer(owner));
+		g.run(6); // past the 5 s it had after its owner
+		CHECK(sentries() == 1);
+		CHECK(g.world->playerInfo(enemy, info) && info.alive);
+		g.world->setSoldierPosition(info.soldier, {0, 0, 25});
+		bool killed = false;
+		for (int i = 0; i < 450 && !killed; ++i) {
+			g.run(1 / 30.0f);
+			killed = g.world->playerInfo(enemy, info) && !info.alive;
+		}
+		CHECK(killed);
+		float waited = 0;
+		for (; g.objects.find(worn) && waited < 60; waited += 1 / 30.0f) {
+			g.run(1 / 30.0f);
+		}
+		CHECK(!g.objects.find(worn));
+		g.run(4.8f);
+		CHECK(sentries() == 1);
+		g.run(0.4f);
+		CHECK(sentries() == 0);
+	}
 }
 
 // checkLineOfFire (AutoControllers.ai: 1 for SentryGun and UAVDrone): the

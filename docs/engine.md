@@ -5743,8 +5743,9 @@ theirs too.
 the body has landed when it has no ragdoll, or a particle has touched
 something (`+0x63`) and `ragdollLandedDelay` seconds have passed since
 the death. The armour's corpse countdown (`0x00652380`) waits for it (or
-60 s); on the server a GameLogic slot `0xf4` call in `0x0058d350` waits
-too (not identified).
+60 s); on the server a downed player's kit drop does too (`0x0058da3f`:
+player slot `0x114`, then the game logic's slot `0xf4`). The final death
+(`0x004cd390`) drops the kit without waiting (`0x0058a590`).
 
 The pose (`0x008acde0`) is relative to the middle particle, in world axes;
 the soldier's object sits there, unturned. Each `toSkeleton` entry
@@ -16145,7 +16146,10 @@ value, or 10000 for a wreck or a vehicle that has stood more than 4 s in
 a commander's strike spot (0x100880e0 on the strike manager DAT_1013950c,
 its time since the strike over 4.0; earlier misread here as 4 m off the
 vehicle mesh), a test 0x1006c520 runs only for a bot object that isn't
-ITAir (its flags' bit 1). A seat another
+ITAir (its flags' bit 1, 0x1006c726). A soldier is tested at his own spot and
+past the 4 s weighs no vehicle at all (0x1006cd2c), so he doesn't get back into
+the one the strike sent him out of while it lasts (25 s); a "get in" called to
+him then gets the "negative". An aircraft's crew isn't tested. A seat another
 bot reserved is worth nothing to others, but not to the bot sitting in it
 (the rewrite's reading: a passenger heading for the vehicle would
 otherwise turn its driver out). The other seats' factor (0x1006b910): 1 with the

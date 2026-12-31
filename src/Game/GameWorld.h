@@ -637,8 +637,8 @@ public:
 		bool squadOrderBar = false;
 		int fieldUnlockCredits = 0;
 		uint32_t soldier = 0, vehicle = 0, kit = 0, weapon = 0;
-		// The kit the player's body still wears, living, down or a corpse yet
-		// to land (0x0058da3f), and that body: its HandleDrop is due when it goes.
+		// The kit the player's body still wears, living or down and yet to land
+		// (0x0058da3f), and that body: its HandleDrop is due when it goes.
 		uint32_t bodyKit = 0, bodyKitWearer = 0;
 		// What the host module's pmgr_p_get hands the scripts (0x0056ae00's
 		// "vehicle" and "defaultvehicle"): the player's weak handles, the
@@ -4852,11 +4852,17 @@ private:
 	const ProjectileSettings* projectileFor(const std::string& projectileTemplate);
 	world::ObjectTemplate* beaconTemplate(const world::ObjectTemplate* weapon) const;
 	world::ObjectTemplate* deployableTemplate(const world::ObjectTemplate* weapon) const;
-	std::map<std::pair<int, std::string>, uint32_t> m_deployed; // (owner, gadget) -> object
+	std::multimap<std::pair<int, std::string>, uint32_t> m_deployed; // (owner, gadget) -> object
+	// A deployed sentry gun -> the kit whose deployer set it down: that
+	// firearm's list, not the player's, holds it (0x005f2bb0), whoever wears
+	// the kit, and lets it go with the kit (0x005c5080). One set down without
+	// a kit is not in here.
+	std::map<uint32_t, uint32_t> m_sentryKits;
 	// keepProjectiles (0x005f1cc0): what a gone player's firearms left, and
 	// when it goes.
 	std::vector<std::pair<double, uint32_t>> m_keptObjects;
 	void keepProjectilesOf(int player);
+	float keepOf(const std::string& gadget) const;
 	void stepKeptObjects();
 	bool removeDeployed(uint32_t object);
 	// Drones: the ForceObject's template settings (0x0062d4f0; offsets in
@@ -5133,8 +5139,6 @@ private:
 		float stayAsWreck = 20;     // armor.timeToStayAsWreck (+0x158)
 		float afterDestroyed = 0;   // armor.timeToStayAfterDestroyed (+0x15c)
 		double fadeFrom = -1;       // +0x64: when the countdown began
-		int player = -1;            // whose body it was
-		DroppedKit kit;             // still worn until the body lands (object 0: none)
 	};
 	std::vector<Corpse> m_corpses;
 	void stepCorpses(float seconds);
