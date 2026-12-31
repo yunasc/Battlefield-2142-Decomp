@@ -176,6 +176,52 @@ disagree. It protects **our Enhanced against an earlier build of it**. `pac_` an
 - `*_idle_s` includes bots that stand guard or shoot. `deck_unknown_s` includes a bot stuck on a ledge far from the Titan's middle.
 - Not recorded: who took a silo, which silo a missile came from, how a bot that didn't come by pod got aboard.
 
+### The foot parser
+
+`parsers/foot_push.py` measures bots on foot that push and don't get away, on any level and in any mode, from `ai.navigation` and `damage`.
+Give it as a series' `parser`, or run it on one recording: it then lists every push with its player, ticks and place.
+
+```sh
+BF2142_GAME_DIR="/path/to/Battlefield 2142" PYTHONPATH=tools/simlab \
+  python3 tools/simlab/parsers/foot_push.py mods/Project_Remaster_v17_Final round.jsonl.gz
+```
+
+**A push** is 10 s or more with the keys pressed (let go for a second at most, pressed in 80 % of the samples) within 2 m seen from above.
+It is what the game's flag `stuck` is meant to say and often doesn't: a new route takes the flag down on a bot that still stands at the wall,
+and nothing takes it down while `groundWalk` leads one that walks on.
+
+| Metrics | |
+|---|---|
+| `foot_push_s`, `foot_try_s`, `foot_push_per_100min` | **No fight, the ones to decide by**: the pushes, the time with the keys pressed, the first a 100 minutes of the second |
+| `foot_fight_*` | The same three in `Fire`: strafing on the spot and being held look much alike there |
+| `foot_all_*` | The same three of both together. Its rate is that of the sums: not the sum of the two rates, nor their mean |
+| `foot_push_episodes`, `_over_60s`, `_longest_s` | Pushes of one life at most 10 s and 4 m apart are one episode, if every sample between them is there |
+| `foot_pinned_s` | Of the pushes, those slower than 0.75 m/s: held. The others go to and fro or slide back down a slope. Needs `every` 10 or less |
+| `foot_mesh_*`, `foot_off_*`, `foot_deck_*` | Seconds pressed, pushes and the rate on the infantry mesh, on the ground beside it, aboard a Titan |
+| `foot_deck_unmeasured_s` | Aboard a Titan whose own motion isn't known then: in no push, and not in `foot_deck_try_s` |
+| `foot_slow_s` | 30 s pressed within 10 m, but no push: crawling along a wall, from a wall and back to it. To look at, not to decide by |
+| `foot_wait_s` | 10 s within 2 m without a push |
+| `foot_flag_*` | The game's flag against this: in a push, in a wait, on the move |
+
+- **Read the three lines together.** A push belongs whole to where most of its samples are, a pressed second to its own. So a build whose bots
+  only shoot more while they are held moves its pushes from the first line to the second; the third shows that nothing was won.
+- **`_push_s` is a length, `_per_100min` a rate.** The length runs from a push's first sample to its last, with what lies between: up to a second
+  with the keys let go, and the few samples of the other kind. The time under the rate has neither, nor any waiting, so a build whose bots wait more
+  doesn't look better. The rate is thus no share: one who does nothing but push gets 6000 and, with gaps, more. The length grows with the round
+  and the bots in it: compare it between rounds as long and as full only. The rate doesn't, but over little pressed time it jumps.
+- `compare` takes the mean of the rounds' rates. All rounds as one is the sum of the lengths by the sum of the pressed times, another number.
+- **On the mesh** is the bots' own question (`NavMesh::findPolygon`): a floor at most 5 m below or 2 m above. The recording doesn't have it, so the
+  parser reads the level's `Infantry.qtr`. It knows the mod from the log, not the installation: a series with a `game` of its own needs `BF2142_GAME_DIR`.
+  A round whose bots walk mostly off the mesh is refused: that is another level's mesh.
+- **Aboard, places are from the Titan's**, or a bot at a wall would seem to walk with it. A Titan's motion is certain where it went
+  at full speed or not at all between two places known, and 10 s after its hull was shot to 60 %; else the time is unmeasured:
+  in `foot_deck_unmeasured_s` without a fight, in no number with one.
+- **Both arms need the same `every`.** At 30 a push loses up to 2 s at its ends and ends with the first sample without a key: some 5 to 10 % less in all.
+- **A missing record isn't a let-go of the keys.** A sample that isn't there ends the push and the episode, and its time is in no number.
+  Most often the bot sat in a vehicle for a moment: getting in and out over and over is no push.
+- Not told apart: a wall, a prop, a vehicle or a mate in the way; a bot that pushes on purpose.
+- A fall in `foot_push_s` alone is no success: bots that give up pushing do that too. Read `foot_wait_s`, `foot_slow_s` and the round's own aims next to it.
+
 ## Not covered yet
 
 There is no scenario for these, because no parser gives a number:

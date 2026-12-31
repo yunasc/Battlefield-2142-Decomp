@@ -131,6 +131,10 @@ danger, what they wished, and **what became of them**. Its metrics are listed in
 PYTHONPATH=tools/simlab python3 tools/simlab/parsers/bot_decisions.py round.jsonl
 ```
 
+`foot_push` reads `ai.navigation` and `damage` of any level: bots on foot that push and don't get away, by where they really
+were, on the navigation mesh, beside it and aboard a Titan. Use it rather than the game's `stuck` for them:
+[docs/simlab-scenarios.md](../../docs/simlab-scenarios.md), "The foot parser".
+
 ## Gibraltar
 
 `common` works on any build: tickets, control points, kills, deaths, objects out of
