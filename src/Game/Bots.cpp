@@ -5431,7 +5431,10 @@ float BotManager::reviveUrgency(Bot& bot, const GameWorld::PlayerInfo& self, con
 float BotManager::seatValue(const Bot& bot, const GameWorld::PlayerInfo& self, uint32_t vehicle, int seat, bool other) const
 {
 	const bool soldier = vehicle == 0;
-	if (!soldier && other && !self.vehicle && vehicle == bot.abandonedVehicle && m_time - bot.abandonedAt < 30) {
+	// enhanced.botTitan: worth to him in a seat what it is a moment later on foot, or he gets out for it and in again.
+	const bool sameOnFoot = m_settings.titanPlay() && m_world.gameMode() == "gpm_ti";
+	if (!soldier && other && (!self.vehicle || (sameOnFoot && vehicle != self.vehicle)) && vehicle == bot.abandonedVehicle
+		&& m_time - bot.abandonedAt < 30) {
 		return 0;
 	}
 	const float health = healthOf(soldier ? self.soldier : vehicle);
@@ -5546,6 +5549,9 @@ float BotManager::seatValue(const Bot& bot, const GameWorld::PlayerInfo& self, u
 		for (const Known& known : bot.known) {
 			GameWorld::PlayerInfo target;
 			if (known.everSeen && m_world.playerInfo(known.player, target)) {
+				if (sameOnFoot && soldier && self.vehicle && known.secondHand && target.vehicle) {
+					continue; // a vehicle only the others aboard told of: out, he forgets it at once (sense)
+				}
 				weapons += w.strength[static_cast<size_t>(std::clamp(strengthTypeOf(target), 0, 7))];
 			}
 		}

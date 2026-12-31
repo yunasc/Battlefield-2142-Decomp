@@ -14632,7 +14632,12 @@ no pod can leave yet keeps it while the APC moves (up to 2 minutes) and for
 12 s where it stands (`titanRideWaits`); out on foot he doesn't get into it
 again for 30 s, unless a pod can leave it by then or a person in it calls "get
 in". An APC a person closed with "bail out" he leaves alone until that "get
-in", or until the person gets out with the use key. While enemies are aboard, bots
+in", or until the person gets out with the use key. The ordinary vehicle choice (Change)
+values two things on this mode alike in a seat and on foot, or a bot gets out for
+what a moment later is worth nothing to him, and in again, three times a second:
+the vehicle he gave up counts for nothing for its 30 s from another vehicle's
+seat too, and an enemy in a vehicle that only the others aboard told him of (he
+forgets it as he steps out) adds nothing to what getting out is worth. While enemies are aboard, bots
 without a Titan role respawn on their own Titan until there are two
 defenders on foot aboard for each boarder. This is native enhanced AI, not
 retail parity.

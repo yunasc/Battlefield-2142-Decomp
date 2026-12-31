@@ -70,6 +70,14 @@ struct BotManagerTestAccess {
 		return manager.seatValue(bot(manager, self.id), self, vehicle, 0, true);
 	}
 	static void time(BotManager& manager, float t) { manager.m_time = t; }
+	static float onFoot(BotManager& manager, const GameWorld::PlayerInfo& self) { return manager.seatValue(bot(manager, self.id), self, 0, 0, false); }
+	static BotManager::Known known(int player, bool secondHand) {
+		BotManager::Known k;
+		k.player = player;
+		k.everSeen = true;
+		k.secondHand = secondHand;
+		return k;
+	}
 	static void boarder(BotManager& manager, const GameWorld::PlayerInfo& self) {
 		auto& plan = manager.m_titanPlans[self.team];
 		plan.nextAt = 1e9f;
@@ -9396,6 +9404,100 @@ TEST(Bots_SeatIsWorthTheSameInAndOutOfTheFormation)
 	for (const int goal : {0, -1}) {
 		bot.goalOrder = goal;
 		CHECK(bots.seatValueFor(a, car, 1) == 0); // at the order's spot, outside its point
+	}
+}
+
+// enhanced.botTitan, on Titan maps: the vehicle a bot gave up (abandonedVehicle) is worth nothing to him from another's
+// seat too for its 30 s, as on foot, or he gets out for it and in again; a third vehicle he still changes to.
+TEST(Bots_TitanPassengerKeepsHisSeatOverTheVehicleHeGaveUp)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	using Access = game::BotManagerTestAccess;
+	for (const bool third : {false, true}) {
+		CarField field(gameDir);
+		field.world->setGameMode("gpm_ti");
+		bool on = true; // the manager keeps the pointer
+		field.settings.enhanced = field.settings.botTitan = &on;
+		const uint32_t car = field.car("car", 3, 0), better = field.car("car_b", 3, 12);
+		const uint32_t other = third ? field.car("car_b", 3, -12) : 0;
+		const int id = field.soldier("Bot", true, 0, 0);
+		field.ticks(90);
+		field.board(id, 1);
+		CHECK(field.info(id).vehicle == car && field.info(id).seat == 1);
+		game::BotManager bots(*field.world, field.settings);
+		field.ticks(1, &bots);
+		auto& bot = Access::bot(bots, id);
+		bot.abandonedVehicle = better;
+		bot.abandonedAt = 0;
+		int exits = 0;
+		uint32_t last = car;
+		const auto run = [&](int ticks) {
+			for (int tick = 0; tick < ticks; ++tick) {
+				field.ticks(1, &bots);
+				const uint32_t now = field.info(id).vehicle;
+				exits += !now && last;
+				last = now;
+			}
+		};
+		run(30 * 20);
+		CHECK(last == (third ? other : car));
+		CHECK(exits == (third ? 1 : 0));
+		const auto value = [&](const char* mode, bool set, float at) {
+			field.world->setGameMode(mode);
+			on = set;
+			Access::time(bots, at);
+			return bots.seatValueFor(id, better, 1);
+		};
+		CHECK(field.info(id).vehicle && value("gpm_ti", true, 29) == 0);
+		CHECK(value("gpm_ti", true, 30) > 0);
+		CHECK(value("gpm_ti", false, 29) > 0 && value("gpm_cq", true, 29) > 0);
+	}
+}
+
+// enhanced.botTitan, on Titan maps: an enemy in a vehicle that only the others aboard told a bot of adds nothing to
+// what he is worth on foot: out of sight he forgets it on his first step out (0x100ee430). His own sightings and a
+// soldier told of, both kept on foot, count as ever.
+TEST(Bots_TitanPassengerIsWorthOnFootWhatHeWillStillKnow)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	using Access = game::BotManagerTestAccess;
+	CarField field(gameDir);
+	std::string out;
+	for (const char* line : {"weaponTemplate.create test_rifle", "weaponTemplate.setStrength Infantry 3", "weaponTemplate.setStrength LightArmour 3",
+			 "weaponTemplate.setStrength HeavyArmour 3", "weaponTemplate.setStrength Helicopter 3"}) field.console.execute(line, out);
+	field.car("car", 3, 0);
+	field.car("car_b", 3, 40);
+	const int id = field.soldier("Bot", true, 0, 0), rider = field.soldier("Rider", false, 0, 40), walker = field.soldier("Walker", false, 0, 80);
+	field.ticks(90);
+	field.board(id, 0);
+	field.board(rider, 0);
+	auto seated = field.info(id);
+	CHECK(seated.vehicle && field.info(rider).vehicle && !field.info(walker).vehicle);
+	seated.carried.clear();
+	seated.carried.emplace_back(3, "test_rifle");
+	auto standing = seated;
+	standing.vehicle = 0;
+	bool on = true; // the manager keeps the pointer
+	field.settings.enhanced = field.settings.botTitan = &on;
+	game::BotManager bots(*field.world, field.settings);
+	auto& bot = Access::bot(bots, id);
+	const auto worth = [&](const game::GameWorld::PlayerInfo& self, int player, bool told) {
+		bot.known.assign(1, Access::known(player, told));
+		return Access::onFoot(bots, self);
+	};
+	bot.known.clear();
+	const float bare = Access::onFoot(bots, seated);
+	for (const char* mode : {"gpm_ti", "gpm_cq"}) {
+		for (const bool set : {true, false}) {
+			field.world->setGameMode(mode);
+			on = set;
+			CHECK((worth(seated, rider, true) == bare) == (on && std::string(mode) == "gpm_ti"));
+			CHECK(worth(seated, rider, false) > bare);
+			CHECK(worth(seated, walker, true) > bare);
+			CHECK(worth(standing, rider, true) > bare);
+		}
 	}
 }
 
