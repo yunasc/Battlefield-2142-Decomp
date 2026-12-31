@@ -2444,7 +2444,7 @@ private:
 	bool kitRepairs(const std::string& kit) const;
 	bool titanWantsEngineer(int team);
 	std::array<std::vector<float>, 3> m_engineersSent;
-	const GameWorld::VehicleInfo* titanTransport(int team, const GameWorld::TitanInfo& home);
+	const GameWorld::VehicleInfo* titanTransport(int team, const GameWorld::TitanInfo& home, bool closedToo = false);
 	bool titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal);
 	void titanRide(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input);
 	void useFlareOnLock(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input);
@@ -2461,6 +2461,8 @@ private:
 	// pilot with the enemy's shield up flies riders to a silo, where they drop in pods, and lands back (titanSortie).
 	const GameWorld::VehicleInfo* titanAircraft(const GameWorld::PlayerInfo& self, const GameWorld::TitanInfo& home);
 	bool titanCrew(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds);
+	bool titanRefuses(const Bot& bot, const GameWorld::PlayerInfo& self, const GameWorld::VehicleInfo& v);
+	bool titanUse(const Bot& bot, const GameWorld::PlayerInfo& self, uint32_t vehicle);
 	bool titanSortie(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input, float seconds);
 	// The zoom key's press (Bot::zoomPress, set by the plans' statements)
 	// on the weapon in hand: a press steps the level (0x005da670; not while

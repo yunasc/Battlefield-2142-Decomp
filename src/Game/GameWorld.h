@@ -3134,6 +3134,9 @@ public:
 	// test, enterOrLeaveVehicle's).
 	bool ladderInReach(int player, float radius = 3) const;
 	bool vehicleInReach(int player) const;
+	// The seat of `vehicle` the use key would take from where the player stands, were it the only one there (no
+	// setAiEntryTarget: inside an entry's own radius, `margin` m added); -1: none.
+	int entrySeatInReach(int player, uint32_t vehicle, float margin = 0) const;
 	// The nearest free gun seat of the player's own Titan whose gun works
 	// (its console's entry point, world frame), for a soldier on foot within
 	// the Titan's box; false for none.

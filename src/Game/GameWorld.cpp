@@ -15585,6 +15585,40 @@ bool GameWorld::vehicleInReach(int id) const
 	return false;
 }
 
+int GameWorld::entrySeatInReach(int id, uint32_t vehicle, float margin) const
+{
+	const Player* player = findPlayer(id);
+	const Body* body = findBody(vehicle);
+	const world::Object* object = body && body->vehicle ? m_objects.find(vehicle) : nullptr;
+	// enterOrLeaveVehicle's tests, for the one vehicle.
+	if (!player || !object || !object->objectTemplate() || object->destroyed() || !mayEnter(*body, player->team)) {
+		return -1;
+	}
+	const VehicleLayout& layout = const_cast<GameWorld*>(this)->vehicleLayout(*object->objectTemplate());
+	const auto freeAt = [&](size_t i) { return i >= body->occupants.size() || body->occupants[i] < 0; };
+	size_t first = 0;
+	while (first < layout.seats.size() && !freeAt(first)) {
+		++first;
+	}
+	if (first == layout.seats.size()) {
+		return -1;
+	}
+	int seat = -1;
+	float best = 1e30f;
+	for (const VehicleLayout::Entry& entry : layout.entries) {
+		if (entry.seat >= 0 && !freeAt(static_cast<size_t>(entry.seat))) {
+			continue;
+		}
+		const float d = physics::lengthSquared(body->body.position + body->body.rotation.transform(entry.position) - player->body.position);
+		const float reach = entry.radius + margin;
+		if (d <= reach * reach && d < best) {
+			best = d;
+			seat = entry.seat >= 0 ? entry.seat : static_cast<int>(first);
+		}
+	}
+	return seat;
+}
+
 // The share of a parent's turn since last time at a child's angles
 // (0x00563180: the old world matrix in the new parent's frame, 0x006ad420
 // / 0x006ad2a0): the direction at `yaw` / `pitch` (degrees, pitch up

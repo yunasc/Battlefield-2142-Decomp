@@ -870,6 +870,338 @@ TEST(Titan_BotsBoardOnlyTheirOwnDecksTransport)
 	}
 }
 
+namespace {
+
+// A Titan's deck with a person or a bot put into its aircraft, for the "bail out" tests below.
+struct DeckCrews {
+	TitanLevel level;
+	game::BotSettings settings;
+	bool enhanced = true;
+	int team;
+	uint32_t titan = 0, transport = 0, gunship = 0;
+
+	DeckCrews(const char* gameDir, const char* mod, int side, bool enemyShield) : level(gameDir, "Bridge_at_Remagen", 48, true, mod), team(side)
+	{
+		CHECK(level.loaded);
+		if (!level.loaded) return;
+		loadAircraftAi(level, settings);
+		settings.enhanced = &enhanced;
+		settings.botTitan = &enhanced;
+		titan = level.world->titanOf(team);
+		for (const auto& v : level.world->vehicleList()) {
+			const world::Object* object = level.objects.find(v.object);
+			const physics::Vec3 l = level.world->titanToLocal(titan, v.position);
+			if (!object || !object->objectTemplate() || std::abs(l.x) > 40 || std::abs(l.z) > 100 || std::abs(l.y) > 30) continue;
+			const std::string& name = object->objectTemplate()->name();
+			if (name == "as_at_spawn" || name == "eu_at_spawn") transport = v.object;
+			if (name == "as_ag" || name == "us_ag") gunship = v.object;
+		}
+		CHECK(titan && transport && gunship);
+		if (!enemyShield) {
+			const auto* enemy = level.titan(3 - team);
+			CHECK(enemy != nullptr);
+			if (enemy) level.world->setHitPoints(enemy->object, enemy->maxHitPoints * 0.59f);
+			level.run(0.5f);
+			enemy = level.titan(3 - team);
+			CHECK(enemy && !enemy->shield);
+		}
+		manGuns();
+	}
+	bool ready() const { return level.loaded && titan && transport && gunship; }
+	game::GameWorld::PlayerInfo info(int id)
+	{
+		game::GameWorld::PlayerInfo p;
+		CHECK(level.world->playerInfo(id, p));
+		return p;
+	}
+	physics::Vec3 local(uint32_t vehicle)
+	{
+		for (const auto& v : level.world->vehicleList()) {
+			if (v.object == vehicle) return level.world->titanToLocal(titan, v.position);
+		}
+		CHECK(false);
+		return {};
+	}
+	void place(int id, const physics::Vec3& at) { CHECK(level.world->setSoldierPosition(info(id).soldier, level.world->titanToWorld(titan, at))); }
+	void press(int id)
+	{
+		game::SoldierInput use;
+		use.use = true;
+		level.world->setInput(id, use);
+		level.run(1 / 30.0f);
+		level.world->setInput(id, {});
+		level.run(1 / 30.0f);
+	}
+	int join(const std::string& name, bool bot)
+	{
+		const int id = level.world->addPlayer(name, team, bot);
+		CHECK(!bot || level.world->joinAiSquad(id) != 0);
+		CHECK(level.world->spawnSoldier(id));
+		return id;
+	}
+	// In through the vehicle's entry, before the bots think.
+	int seated(const std::string& name, bool bot, uint32_t vehicle, int seat)
+	{
+		const int id = join(name, bot);
+		physics::Vec3 entry;
+		CHECK(level.world->entryPoint(vehicle, entry) && level.world->setSoldierPosition(info(id).soldier, entry));
+		press(id);
+		CHECK(info(id).vehicle == vehicle && info(id).seat == seat);
+		return id;
+	}
+	// People at half the guns the bots would crew (none where auto controllers have them), so the bots go past them.
+	void manGuns()
+	{
+		const auto seats = level.world->vehicleSeats(titan);
+		std::vector<int> guns;
+		for (size_t i = 0; i < seats.size(); ++i) {
+			const world::ObjectTemplate* hub = level.templates.find(seats[i].name);
+			const auto controller = hub ? hub->settings().find("autoControllerTemplateName") : decltype(hub->settings().end()) {};
+			if (!seats[i].podLauncher && (!hub || controller == hub->settings().end() || controller->second.empty())) guns.push_back(static_cast<int>(i));
+		}
+		for (size_t i = 0; i * 2 < guns.size(); ++i) {
+			const int id = join("Gun" + std::to_string(i), false);
+			place(id, {0, 11.5f, -40});
+			physics::Vec3 entry;
+			float radius = 0;
+			int seat = guns[i];
+			CHECK(level.world->titanGunEntry(id, entry, radius, seat));
+			CHECK(level.world->setSoldierPosition(info(id).soldier, entry - physics::Vec3 {0, 1.2f, 0}));
+			press(id);
+			CHECK(info(id).vehicle == titan && info(id).seat == guns[i]);
+		}
+	}
+	void say(int person, const char* voice) { level.world->radioMessage(person, game::GameWorld::targetChannel("TCVehicle"), voice); }
+};
+
+} // namespace
+
+// enhanced.botTitan, the enemy's shield down: a person's "bail out" closes his deck transport to the boarders on their
+// way to it (TitanEmbark), said once or again, until one "get in". Without the order they board.
+TEST(Titan_BotsHeedBailOutOfADeckTransport)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const int team : {1, 2}) {
+			for (const bool ordered : {false, true}) {
+				DeckCrews deck(gameDir, mod, team, false);
+				if (!deck.ready()) continue;
+				auto& world = *deck.level.world;
+				deck.level.objects.find(deck.gunship)->setTeam(3 - team); // nothing else to crew
+				const int pilot = deck.seated("Pilot", false, deck.transport, 0);
+				const int rider = deck.seated("Rider", true, deck.transport, 1); // hears TCVehicle; stays seated (titanPod)
+				const std::vector<int> walkers {deck.join("Walker0", true), deck.join("Walker1", true)};
+				for (const int id : walkers) CHECK(deck.info(id).squad == deck.info(rider).squad); // one role for all three
+				// 10 m from it: outside the 7 m the use key is pressed within.
+				const auto back = [&] {
+					const physics::Vec3 at = deck.local(deck.transport);
+					for (size_t i = 0; i < walkers.size(); ++i) {
+						if (!deck.info(walkers[i]).vehicle) deck.place(walkers[i], at + physics::Vec3 {i ? 1.0f : -1.0f, 1, 10});
+					}
+				};
+				back();
+				game::BotManager bots(world, deck.settings);
+				float now = 0, closedAt = -1, openAt = -1, backAt = 0;
+				int before = 0, after = 0, closedIn = 0, calls = 0;
+				bool in = false;
+				deck.level.afterTick = [&] {
+					bots.update(1 / 30.0f);
+					now += 1 / 30.0f;
+					in = false;
+					for (const int id : walkers) {
+						const auto p = deck.info(id);
+						in = in || p.vehicle == deck.transport;
+						const bool embark = bots.behaviour(id) == "TitanEmbark" && !p.vehicle;
+						(closedAt < 0 ? before : after) += embark && (closedAt < 0 || (openAt < 0 && now > closedAt + 0.5f));
+						closedIn += closedAt >= 0 && openAt < 0 && p.vehicle != 0;
+					}
+					if (!ordered) return;
+					if (closedAt < 0 && before > 0) {
+						const physics::Vec3 at = deck.local(deck.transport);
+						for (const int id : walkers) {
+							const physics::Vec3 d = world.titanToLocal(deck.titan, deck.info(id).position) - at;
+							CHECK(std::hypot(d.x, d.z) > 7);
+						}
+						deck.say(pilot, "bail_out");
+						closedAt = backAt = now;
+						++calls;
+					} else if (closedAt >= 0 && openAt < 0) {
+						if (calls == 1 && now > closedAt + 5) { // the same again
+							deck.say(pilot, "bail_out");
+							++calls;
+						}
+						if (now > closedAt + 0.2f) CHECK(bots.closedToBots(deck.transport));
+						if (now > backAt + 2) { // before they reach the pod arrays
+							back();
+							backAt = now;
+						}
+						if (now > closedAt + 12) {
+							back();
+							deck.say(pilot, "get_in");
+							openAt = now;
+						}
+					}
+				};
+				deck.level.runUntil(35, [&] { return in && (!ordered || openAt >= 0); }, 0.1f);
+				std::fprintf(stderr, "  %s, team %d, ordered %d: TitanEmbark %d bot ticks before, %d while closed (%.1f to %.1f s, said %d times), %d in it, in at the end %d (%.1f s)\n",
+					mod, team, ordered, before, after, closedAt, openAt, calls, closedIn, in, now);
+				CHECK(before > 0);
+				CHECK(in);
+				if (ordered) {
+					CHECK(calls == 2 && openAt > 0 && !bots.closedToBots(deck.transport));
+					CHECK(after == 0);
+					CHECK(closedIn == 0);
+				}
+				CHECK(deck.info(pilot).vehicle == deck.transport && deck.info(rider).vehicle == deck.transport);
+				deck.level.afterTick = nullptr;
+			}
+		}
+	}
+}
+
+// enhanced.botTitan: told to "bail out" of the deck gunship by its pilot, a bot gunner gets out and isn't sent back
+// (titanCrew) until "get in" or until the pilot leaves by the use key; the pilot's death leaves it closed.
+TEST(Titan_BotsHeedBailOutOfADeckGunship)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	enum Case { GetIn, UseKey, Dies };
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const int team : {1, 2}) {
+			for (const Case what : {GetIn, UseKey, Dies}) {
+				DeckCrews deck(gameDir, mod, team, true);
+				if (!deck.ready()) continue;
+				auto& world = *deck.level.world;
+				deck.level.objects.find(deck.transport)->setTeam(3 - team); // nothing else to crew
+				const int pilot = deck.seated("Pilot", false, deck.gunship, 0);
+				const int gunner = deck.seated("Gunner", true, deck.gunship, 1);
+				const auto back = [&] {
+					if (!deck.info(gunner).vehicle) deck.place(gunner, deck.local(deck.gunship) + physics::Vec3 {0, 1, 10});
+				};
+				game::BotManager bots(world, deck.settings);
+				float now = 0, closedAt = -1, outAt = -1, backAt = 0, changedAt = -1, inAt = -1;
+				int crew = 0, closedIn = 0;
+				deck.level.afterTick = [&] {
+					bots.update(1 / 30.0f);
+					now += 1 / 30.0f;
+					const auto p = deck.info(gunner);
+					const bool closed = closedAt >= 0 && (changedAt < 0 || what == Dies);
+					if (closedAt < 0 && now > 1) {
+						CHECK(p.vehicle == deck.gunship);
+						deck.say(pilot, "bail_out");
+						closedAt = now;
+					} else if (closedAt >= 0 && outAt < 0 && !p.vehicle) {
+						outAt = backAt = now;
+						back();
+					} else if (outAt >= 0 && closed) {
+						crew += now > outAt + 0.5f && bots.behaviour(gunner) == "TitanCrew";
+						closedIn += p.vehicle != 0;
+						CHECK(bots.closedToBots(deck.gunship));
+						if (now > backAt + 2) {
+							back();
+							backAt = now;
+						}
+					}
+					// Past the 10 s he heeds the order for: called back sooner he would get in and out again.
+					if (outAt >= 0 && changedAt < 0 && now > closedAt + 12) {
+						changedAt = now;
+						back();
+						if (what == GetIn) world.radioMessage(pilot, game::GameWorld::targetChannel("TCLocalTeam"), "get_in");
+						if (what == Dies) world.suicide(deck.info(pilot).soldier);
+						if (what == UseKey) {
+							game::SoldierInput use;
+							use.use = true;
+							world.setInput(pilot, use);
+						}
+					} else if (changedAt >= 0) {
+						if (what == UseKey) world.setInput(pilot, {});
+						if (inAt < 0 && p.vehicle == deck.gunship) inAt = now;
+					}
+				};
+				deck.level.runUntil(40, [&] { return inAt >= 0 || (what == Dies && changedAt >= 0 && now > changedAt + 8); }, 0.1f);
+				std::fprintf(stderr, "  %s, team %d, %s: told at %.1f s, out at %.1f, TitanCrew %d ticks and %d seated while closed, changed at %.1f, in at %.1f\n",
+					mod, team, what == GetIn ? "get in" : what == UseKey ? "use key" : "dies", closedAt, outAt, crew, closedIn, changedAt, inAt);
+				CHECK(outAt >= closedAt && outAt - closedAt < 3);
+				CHECK(changedAt > 0);
+				CHECK(crew == 0);
+				CHECK(closedIn == 0);
+				if (what == Dies) {
+					CHECK(!deck.info(pilot).alive);
+					CHECK(inAt < 0 && bots.closedToBots(deck.gunship));
+				} else {
+					CHECK(inAt > changedAt);
+					CHECK(!bots.closedToBots(deck.gunship));
+				}
+				deck.level.afterTick = nullptr;
+			}
+		}
+	}
+}
+
+// enhanced.botTitan: a gunship a person closed stands beside the open deck transport (landed there: the pads are
+// 12.7 m apart), its entry the nearer one to a bot in the transport's reach. The bot's use key takes the transport, by
+// titanCrew and by titanPlay's TitanEmbark.
+TEST(Titan_BotsBoardTheOpenAircraftBesideAClosedOne)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const int team : {1, 2}) {
+			for (const bool embark : {false, true}) {
+				DeckCrews deck(gameDir, mod, team, !embark);
+				if (!deck.ready()) continue;
+				auto& world = *deck.level.world;
+				deck.level.objects.find(deck.gunship)->setTeam(3 - team); // the pad's own: not to be crewed
+				const physics::Vec3 pad = deck.local(deck.transport), beside = pad + physics::Vec3 {-8, 1.5f, 0};
+				float fraction = 1;
+				CHECK(world.titanLocalRay(deck.titan, team, beside, beside - physics::Vec3 {0, 8, 0}, fraction)); // deck under it
+				const physics::Vec3 at = world.titanToWorld(deck.titan, beside);
+				const auto turn = deck.level.objects.find(deck.transport)->rotation();
+				world::Object* object = deck.level.objects.create(deck.level.templates.find(team == 1 ? "as_ag" : "us_ag"), {at.x, at.y, at.z},
+					{turn.x, 0, 0});
+				CHECK(object != nullptr);
+				if (!object) continue;
+				object->setTeam(team);
+				const uint32_t closed = object->id();
+				deck.level.run(1);
+				// The trap: a person's use key at that spot takes the gunship, not the transport 5 m off.
+				const physics::Vec3 spot = deck.local(deck.transport) + physics::Vec3 {-5, 0, 0};
+				const int person = deck.join("Person", false);
+				deck.place(person, spot);
+				deck.press(person);
+				CHECK(deck.info(person).vehicle == closed && deck.info(person).seat == 0);
+				const int id = deck.join("Bot", true);
+				deck.place(id, {0, 11.5f, -40});
+				game::BotManager bots(world, deck.settings);
+				bots.update(1 / 30.0f); // it knows its bot: one to hear
+				bots.radio(person, "bail_out");
+				CHECK(bots.closedToBots(closed) && !bots.closedToBots(deck.transport));
+				deck.place(id, spot);
+				int inClosed = 0, meant = 0;
+				bool in = false;
+				deck.level.afterTick = [&] {
+					bots.update(1 / 30.0f);
+					const uint32_t vehicle = deck.info(id).vehicle;
+					inClosed += vehicle == closed;
+					in = in || vehicle == deck.transport;
+					meant += !vehicle && bots.behaviour(id) == (embark ? "TitanEmbark" : "TitanCrew");
+				};
+				deck.level.runUntil(5, [&] { return in || inClosed; }, 0.1f);
+				std::fprintf(stderr, "  %s, team %d, embark %d: %d ticks on the way, in the transport %d, in the closed gunship %d\n", mod, team, embark, meant,
+					in, inClosed);
+				CHECK(meant > 0);
+				CHECK(in);
+				CHECK(inClosed == 0);
+				deck.level.afterTick = nullptr;
+			}
+		}
+	}
+}
+
 // Even without riders, a deck transport can deploy as a mobile spawn point.
 TEST(Titan_BotsDeployEmptyDeckTransport)
 {

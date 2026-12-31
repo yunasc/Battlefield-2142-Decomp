@@ -14589,7 +14589,10 @@ then the transport, then the gunship's gunner and the transport's riders,
 one claim a seat. Each walks the Titan's grid to the aircraft's authored
 entry point (round the parked aircraft, whose box the grid lacks, when that
 point is off its middle, as the gunships' is) and presses use; a claim
-unmet in 60 s skips that aircraft for 120 s. The gunship's pilot climbs
+unmet in 60 s skips that aircraft for 120 s. An aircraft a person closed
+with "bail out" is no candidate, here or for the boarders (`TitanEmbark`);
+where the use key could take it instead, the press names the aircraft meant
+(`titanUse`, `setAiEntryTarget`). The gunship's pilot climbs
 off the deck above the Titan towards the nearest silo the team doesn't hold
 until 200 m clear, then flies as any gunship (on the deck the ordinary
 pilot waits while soldiers are near, and the crew always is). With the
@@ -14908,7 +14911,7 @@ The urgencies:
   itself, or a secondary part's parent, 0x00448230 / 0x00584240), then
   slot 0x90 (0x00498120 → `+8`; 1 from the constructor 0x008a3a60). The
   vehicle choice weighs no vehicle whose `+8` is 0 (BBChange 0x1006c520,
-  slot 0x94 0x0043c4f0, before every other test of a candidate). A human
+  slot 0x94 0x0043c4f0, after two tests of its adaptor, slots 0x60 and 0x64). A human
   leaving a vehicle with the use key sets it again: 0x004bb570 posts AI
   event 3/3 once he is out, and 0x00894860 → IAIEventCourier slot 8
   (0x1004e0a0) → AIMain slot 23 (0x10056610) does it for a player who

@@ -20,6 +20,7 @@
 #include "Terrain/Heightmap.h"
 #include "TelemetryFile.h"
 #include "TestMain.h"
+#include "TitanLevel.h"
 #include "World/Object.h"
 #include "World/ObjectTemplateManager.h"
 #include "World/TemplateFiles.h"
@@ -69,6 +70,30 @@ struct BotManagerTestAccess {
 		return manager.seatValue(bot(manager, self.id), self, vehicle, 0, true);
 	}
 	static void time(BotManager& manager, float t) { manager.m_time = t; }
+	static void boarder(BotManager& manager, const GameWorld::PlayerInfo& self) {
+		auto& plan = manager.m_titanPlans[self.team];
+		plan.nextAt = 1e9f;
+		plan.roles[self.squad ? self.squad : 100 + self.id] = 1;
+	}
+	static bool ride(BotManager& manager, const GameWorld::PlayerInfo& self) {
+		physics::Vec3 goal;
+		return manager.titanRideGoal(bot(manager, self.id), self, goal);
+	}
+	static SoldierInput rideUse(BotManager& manager, const GameWorld::PlayerInfo& self) {
+		SoldierInput input;
+		bot(manager, self.id).usedLast = false;
+		manager.titanRide(bot(manager, self.id), self, input);
+		return input;
+	}
+	static SoldierInput toMesh(BotManager& manager, const GameWorld::PlayerInfo& self, float since) {
+		SoldierInput input;
+		bot(manager, self.id).meshVehicle = self.vehicle;
+		bot(manager, self.id).meshSince = since;
+		CHECK(manager.driveToMesh(bot(manager, self.id), self, input));
+		return input;
+	}
+	static bool respawn(BotManager& manager, const GameWorld::PlayerInfo& self) { return manager.titanRespawn(self); }
+	static void scripted(BotManager& manager, int id, const ai::Vec3& at) { manager.m_goals[id] = ai::moveToGoal(5, at); }
 	static bool repick(BotManager& manager, int id, const ai::BehaviourSetup& b, float u, size_t i) {
 		return manager.repickFlag(bot(manager, id), b, u, i);
 	}
@@ -9689,5 +9714,351 @@ TEST(Director_KillsTravelsFromTheDeathViewToTheKiller)
 		const float away = std::sqrt(physics::lengthSquared(look.eye - info.position));
 		CHECK(away < 2.5f && director.firstPersonShown() && !director.hidden().empty());
 		(void)c;
+	}
+}
+
+// enhanced.botTitan: a boarder who got out of a stuck APC (abandonedVehicle) is not sent back to it for 30 s, from his
+// first step on foot on, though act notes the exit only after titanRideGoal has chosen. A person's later "get in" ends
+// that, and an APC a pod can leave he may take at any time.
+TEST(Bots_TitanBoarderLeavesTheApcHeGaveUp)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	using Access = game::BotManagerTestAccess;
+	for (const int team : {1, 2}) {
+		for (const bool ready : {false, true}) {
+			// The places and the enemy's shieldless Titan of Titan_BotBoarderWaitsInApcOnItsWay.
+			titantest::TitanLevel level(gameDir, "Suez_Canal", 48, false, "mods/Project_Remaster_v17_Final", true);
+			CHECK(level.loaded);
+			if (!level.loaded) return;
+			const std::string spawner = team == 2 ? "CPNAME_SC_Ti_Outpost_Titan" : "CPNAME_SC_Ti_InnerBridgeLock_Titan";
+			for (const auto& object : level.objects.objects()) {
+				if (object->objectTemplate() && object->objectTemplate()->name() == spawner) object->setPosition({296, 152.36f, 64});
+			}
+			auto& world = *level.world;
+			world.startRound();
+			level.run(0.5f);
+			const auto* titan = level.titan(3 - team);
+			CHECK(titan != nullptr);
+			if (!titan) return;
+			world.setHitPoints(titan->object, titan->maxHitPoints * 0.59f);
+			level.run(0.5f);
+			titan = level.titan(3 - team);
+			CHECK(titan && !titan->shield);
+			const float x = ready ? 274.0f : 254.0f, z = ready ? -43.0f : -182.0f;
+			auto* object = level.objects.create(level.templates.find(team == 1 ? "as_apc_pods" : "eu_apc_pods"),
+				{x, world.terrainHeight(x, z) + 2.5f, z});
+			CHECK(object != nullptr);
+			if (!object) return;
+			object->setTeam(team);
+			const uint32_t apc = object->id();
+			level.run(1);
+			// A person at the wheel: within 40 m the APC is worth boarding, pod or no pod.
+			const int person = world.addPlayer("Person", team, false), id = world.addPlayer("Boarder", team, true);
+			game::GameWorld::PlayerInfo info, self;
+			CHECK(world.spawnSoldier(person) && world.playerInfo(person, info));
+			CHECK(world.setSoldierPosition(info.soldier, {object->position().x, object->position().y, object->position().z}));
+			game::SoldierInput use;
+			use.use = true;
+			world.setInput(person, use);
+			level.run(1 / 30.0f);
+			world.setInput(person, {});
+			CHECK(world.spawnSoldier(id) && world.playerInfo(id, self));
+			CHECK(world.setSoldierPosition(self.soldier, {x, world.terrainHeight(x, z - 5) + 1, z - 5}));
+			level.run(1 / 30.0f);
+			CHECK(world.playerInfo(person, info) && info.vehicle == apc && info.driving);
+			CHECK(world.playerInfo(id, self) && !self.vehicle);
+
+			game::BotSettings settings;
+			const bool on = true;
+			settings.enhanced = &on;
+			settings.botTitan = &on;
+			game::BotManager bots(world, settings);
+			Access::players(bots, {info, self});
+			Access::vehicles(bots, world.vehicleList());
+			Access::boarder(bots, self);
+			auto& bot = Access::bot(bots, id);
+			const auto rides = [&](float t) { // a fresh choice at `t`
+				Access::time(bots, t);
+				bot.titanRideAt = -1e9f;
+				return Access::ride(bots, self) && bot.titanRide == apc;
+			};
+			CHECK(rides(99));
+			// His first step on foot, that choice a second old: the exit is his, and act has not seen it yet.
+			bot.seatedVehicle = bot.approachExitRequested = apc;
+			bot.seatedSeat = 0;
+			Access::time(bots, 100);
+			CHECK(Access::ride(bots, self) == ready);
+			Access::act(bots, self);
+			CHECK(bot.abandonedVehicle == apc && bot.abandonedAt == 100 && !bot.approachExitRequested);
+			Access::time(bots, 100.5f);
+			CHECK(Access::ride(bots, self) == ready);
+			CHECK(rides(129.5f) == ready);
+			CHECK(rides(130)); // 30 s to the tick, as seatValue
+			bot.abandonedVehicle = apc + 1;
+			CHECK(rides(101)); // another vehicle's
+			bot.abandonedVehicle = apc;
+			// "Get in" from the person in it: one from before he got out counts for nothing, a later one does,
+			// also for a rider, who has left it by titanRideLeft too; not while a "bail out" is heeded.
+			Access::time(bots, 99);
+			Access::heard(bots, id, 1, person);
+			CHECK(rides(101) == ready);
+			bot.radio.clear();
+			Access::time(bots, 102);
+			Access::heard(bots, id, 1, person);
+			CHECK(rides(103));
+			bot.titanRideLeft = apc;
+			bot.titanRideLeftAt = 100;
+			CHECK(rides(103));
+			Access::heard(bots, id, 0, person);
+			CHECK(rides(103) == ready);
+			// The setting off (retail's bots): no such goal at all.
+			const bool off = false;
+			settings.botTitan = &off;
+			game::BotManager plain(world, settings);
+			Access::players(plain, {info, self});
+			Access::vehicles(plain, world.vehicleList());
+			Access::boarder(plain, self);
+			Access::time(plain, 99);
+			CHECK(!Access::ride(plain, self));
+		}
+	}
+}
+
+// The shipped AI scripts, as TitanBotsTest's: what the vehicles are to the bots.
+static void loadTitanAi(titantest::TitanLevel& level, game::BotSettings& settings)
+{
+	game::registerBotConsoleMethods(level.console, settings);
+	std::string out;
+	CHECK(level.console.run("AI/AIBehaviours.ai", {}, out));
+	CHECK(level.console.run("AI/AIDefault.ai", {}, out));
+	for (const std::string& script : world::templateScripts(level.files, "Objects/", true)) {
+		if (script.size() > 3 && script.compare(script.size() - 3, 3, ".ai") == 0) level.console.run(script, {}, out);
+	}
+}
+
+// enhanced.botTitan: a deck transport a person closed to the bots is no less a reason for a boarder to spawn on his
+// Titan (titanRespawn), as before "bail out" was heeded aboard; with none there he doesn't.
+TEST(Bots_TitanBoarderSpawnsAboardWithTheTransportClosed)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	using Access = game::BotManagerTestAccess;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		for (const int team : {1, 2}) {
+			titantest::TitanLevel level(gameDir, "Bridge_at_Remagen", 48, true, mod);
+			CHECK(level.loaded);
+			if (!level.loaded) continue;
+			auto& world = *level.world;
+			const auto* enemy = level.titan(3 - team);
+			CHECK(enemy != nullptr);
+			if (!enemy) continue;
+			world.setHitPoints(enemy->object, enemy->maxHitPoints * 0.59f);
+			level.run(0.5f);
+			uint32_t transport = 0;
+			for (const auto& v : world.vehicleList()) {
+				const auto* object = level.objects.find(v.object);
+				const std::string name = object && object->objectTemplate() ? object->objectTemplate()->name() : "";
+				const physics::Vec3 l = world.titanToLocal(world.titanOf(team), v.position);
+				if ((name == "as_at_spawn" || name == "eu_at_spawn") && std::abs(l.x) < 40 && std::abs(l.z) < 100 && std::abs(l.y) < 30) transport = v.object;
+			}
+			CHECK(transport != 0);
+			if (!transport) continue;
+			game::BotSettings settings;
+			loadTitanAi(level, settings);
+			const bool on = true;
+			settings.enhanced = &on;
+			settings.botTitan = &on;
+			const int person = world.addPlayer("Person", team, false), id = world.addPlayer("Boarder", team, true);
+			world.setSpawnVehicle(person, transport);
+			level.objects.find(transport)->setTeam(team);
+			CHECK(world.spawnSoldier(person));
+			game::GameWorld::PlayerInfo info, self;
+			CHECK(world.playerInfo(person, info) && info.vehicle == transport && world.playerInfo(id, self) && !self.alive);
+			game::BotManager bots(world, settings);
+			Access::players(bots, {info, self});
+			Access::vehicles(bots, world.vehicleList());
+			Access::boarder(bots, self);
+			Access::bot(bots, id); // one to hear
+			CHECK(Access::respawn(bots, self));
+			bots.radio(person, "bail_out");
+			CHECK(bots.closedToBots(transport));
+			CHECK(Access::respawn(bots, self));
+			level.objects.find(transport)->setTeam(3 - team);
+			CHECK(!Access::respawn(bots, self));
+		}
+	}
+}
+
+// enhanced.botTitan: two APCs side by side, the bot nearer the entry of the one he keeps out of (closed by a person's
+// "bail out", given up by himself, left on foot, given up off the mesh by a driver): he chooses the other, and his use
+// key, through the game, takes it. A choice made before he gave an APC up isn't pressed for either, though a scripted
+// goal kept titanRideGoal from choosing again.
+TEST(Bots_TitanBoarderBoardsTheOtherApc)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	using Access = game::BotManagerTestAccess;
+	enum Case { Closed, Abandoned, Left, GaveUp };
+	for (const int team : {1, 2}) {
+		for (const Case what : {Closed, Abandoned, Left, GaveUp}) {
+			titantest::TitanLevel level(gameDir, "Suez_Canal", 48, false, "mods/Project_Remaster_v17_Final", true);
+			CHECK(level.loaded);
+			if (!level.loaded) return;
+			const std::string spawner = team == 2 ? "CPNAME_SC_Ti_Outpost_Titan" : "CPNAME_SC_Ti_InnerBridgeLock_Titan";
+			for (const auto& object : level.objects.objects()) {
+				if (object->objectTemplate() && object->objectTemplate()->name() == spawner) object->setPosition({296, 152.36f, 64});
+			}
+			auto& world = *level.world;
+			world.startRound();
+			level.run(0.5f);
+			const auto* titan = level.titan(3 - team);
+			CHECK(titan != nullptr);
+			if (!titan) return;
+			world.setHitPoints(titan->object, titan->maxHitPoints * 0.59f);
+			level.run(0.5f);
+			// Given up off the mesh counts at a launch place too, where an empty APC is worth boarding.
+			const float x = what == GaveUp ? 274.0f : 254.0f, z = what == GaveUp ? -43.0f : -182.0f;
+			world::Object* apcs[2] = {};
+			for (int i = 0; i < 2; ++i) {
+				const float at = x + 6.2f * i;
+				apcs[i] = level.objects.create(level.templates.find(team == 1 ? "as_apc_pods" : "eu_apc_pods"), {at, world.terrainHeight(at, z) + 2.5f, z});
+				CHECK(apcs[i] != nullptr);
+				if (!apcs[i]) return;
+				apcs[i]->setTeam(team);
+			}
+			level.run(1);
+			const uint32_t refused = apcs[0]->id(), other = apcs[1]->id();
+			const auto info = [&](int id) {
+				game::GameWorld::PlayerInfo p;
+				CHECK(world.playerInfo(id, p));
+				return p;
+			};
+			const auto stand = [&](int id, const physics::Vec3& at) { CHECK(world.setSoldierPosition(info(id).soldier, at)); };
+			const auto press = [&](int id, const game::SoldierInput& input) {
+				world.setInput(id, input);
+				level.run(1 / 30.0f);
+				world.setInput(id, {});
+				level.run(1 / 30.0f);
+			};
+			game::SoldierInput use;
+			use.use = true;
+			const int driver = world.addPlayer("Driver", team, false), person = world.addPlayer("Person", team, false),
+				id = world.addPlayer("Boarder", team, true);
+			game::BotSettings settings;
+			const bool on = true;
+			settings.enhanced = &on;
+			settings.botTitan = &on;
+			settings.botRecovery = &on;
+			if (what == GaveUp) loadTitanAi(level, settings);
+			CHECK(world.spawnSoldier(driver) && world.spawnSoldier(person) && world.spawnSoldier(id));
+			stand(driver, {apcs[1]->position().x, apcs[1]->position().y, apcs[1]->position().z});
+			press(driver, use);
+			CHECK(info(driver).vehicle == other && info(driver).driving);
+			// The trap: from this spot a person's use key takes the first, both being in reach.
+			const float sx = (apcs[0]->position().x + apcs[1]->position().x) / 2 - 0.3f, sz = (apcs[0]->position().z + apcs[1]->position().z) / 2;
+			const physics::Vec3 spot {sx, world.terrainHeight(sx, sz), sz};
+			stand(person, spot);
+			CHECK(world.entrySeatInReach(person, refused) == 0 && world.entrySeatInReach(person, other) == 1);
+			press(person, use);
+			CHECK(info(person).vehicle == refused && info(person).driving);
+			if (what != Closed) {
+				world.removePlayer(person);
+				level.run(1 / 30.0f);
+			}
+			stand(id, spot);
+
+			game::BotManager bots(world, settings);
+			const auto mesh = goalTestMesh({{-900, -900, -890, -890}}); // neither APC on it
+			std::vector<game::GameWorld::PlayerInfo> players {info(driver), info(id)};
+			if (what == Closed) players.push_back(info(person));
+			Access::players(bots, players);
+			Access::vehicles(bots, world.vehicleList());
+			auto self = info(id);
+			Access::boarder(bots, self);
+			auto& bot = Access::bot(bots, id);
+			Access::time(bots, 100);
+			if (what == Closed) {
+				bots.radio(person, "bail_out");
+				CHECK(bots.closedToBots(refused));
+			} else if (what == Abandoned) {
+				bot.abandonedVehicle = refused;
+				bot.abandonedAt = 95;
+			} else if (what == Left) {
+				bot.titanRideLeft = refused;
+				bot.titanRideLeftAt = 95;
+			} else {
+				// He drives it himself, a minute without the mesh: out by the use key, and beside it again.
+				bots.setVehicleNavMesh(&mesh);
+				press(id, use);
+				CHECK(info(id).vehicle == refused && info(id).driving);
+				const auto out = Access::toMesh(bots, info(id), 39);
+				CHECK(out.use);
+				press(id, out);
+				CHECK(!info(id).vehicle);
+				stand(id, spot);
+				self = info(id);
+				Access::players(bots, {info(driver), self});
+				Access::vehicles(bots, world.vehicleList());
+			}
+			CHECK(Access::ride(bots, self) && bot.titanRide == other);
+			if (what == Abandoned) {
+				// Chosen a second ago, given up since: act notes it after a scripted goal went first.
+				bot.titanRide = refused;
+				bot.titanRideAt = 99;
+				bot.abandonedVehicle = 0;
+				bot.seatedVehicle = bot.approachExitRequested = refused;
+				bot.seatedSeat = 0;
+				Access::scripted(bots, id, {0, 0, 0});
+				Access::goal(bots, self);
+				CHECK(bot.titanRide == refused);
+				Access::act(bots, self);
+				CHECK(bot.abandonedVehicle == refused);
+				CHECK(!Access::rideUse(bots, self).use);
+				Access::time(bots, 131);
+				bot.titanRideAt = 131;
+				CHECK(Access::rideUse(bots, self).use); // its 30 s over
+				bot.titanRide = other;
+				Access::time(bots, 101);
+				bot.titanRideAt = 101;
+				world.setAiEntryTarget(id, 0, -1);
+			}
+			const auto input = Access::rideUse(bots, self);
+			CHECK(input.use);
+			press(id, input);
+			const auto after = info(id);
+			std::fprintf(stderr, "  team %d, case %d: in the %s (seat %d)\n", team, what,
+				after.vehicle == other ? "other" : after.vehicle == refused ? "refused one" : "field", after.seat);
+			CHECK(after.vehicle == other && after.seat == 1);
+			// In the refused one's reach and under 6 m from the other, but out of its entries' own: no press yet.
+			if (what == Left) {
+				const int far = world.addPlayer("Far", team, true);
+				CHECK(world.spawnSoldier(far));
+				const auto a = apcs[1]->position();
+				stand(far, {a.x - 5.4f, world.terrainHeight(a.x - 5.4f, a.z) , a.z});
+				CHECK(world.entrySeatInReach(far, refused) >= 0 && world.entrySeatInReach(far, other) == -1);
+				auto& late = Access::bot(bots, far);
+				late.titanRide = other;
+				late.titanRideAt = 100;
+				CHECK(Access::rideUse(bots, info(far)).use); // he keeps out of neither: the key as it is
+				late.titanRideLeft = refused;
+				late.titanRideLeftAt = 95;
+				CHECK(!Access::rideUse(bots, info(far)).use);
+			}
+			// The search itself: no seat out of an entry's radius, nor in one the enemy mans.
+			if (what == Closed) {
+				const int late = world.addPlayer("Late", team, true);
+				CHECK(world.spawnSoldier(late));
+				stand(late, spot);
+				CHECK(world.entrySeatInReach(late, refused) == 1);
+				apcs[0]->setTeam(3 - team);
+				CHECK(world.entrySeatInReach(late, refused) == -1);
+				stand(late, spot - physics::Vec3 {0, 0, 12});
+				CHECK(world.entrySeatInReach(late, other) == -1);
+			}
+		}
 	}
 }

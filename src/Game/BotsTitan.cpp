@@ -904,7 +904,8 @@ bool BotManager::titanPlay(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 			if (transport) {
 				bot.behaviour = "TitanEmbark";
 				const physics::Vec3 d = transport->position - self.position;
-				input.use = horizontal(d) < 7 && std::fabs(d.y) < 5 && std::fmod(m_time, 0.6f) < 0.1f;
+				input.use = horizontal(d) < 7 && std::fabs(d.y) < 5 && std::fmod(m_time, 0.6f) < 0.1f
+					&& titanUse(bot, self, transport->object);
 				titanWalk(bot, self, input, seconds, g, *titan,
 					titanField(g, *titan, self.team, transport->object,
 						g.seedOf(transport->object, m_world.titanToLocal(titan->object, transport->position), m_time), true));
@@ -1929,7 +1930,7 @@ bool BotManager::titanPod(Bot& bot, const GameWorld::PlayerInfo& self, SoldierIn
 // In order: a pilot for the gunship, then for the transport; the gunship's
 // gunner once its pilot sits; riders for the transport while its pilot
 // waits on the deck. Each seat is claimed by one bot walking to it (the
-// claim it has kept first).
+// claim it has kept first). None a person closed to the bots ("bail out").
 const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerInfo& self, const GameWorld::TitanInfo& home)
 {
 	const Bot& me = m_bots[self.id];
@@ -1937,7 +1938,7 @@ const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerI
 	int bestRank = 4;
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
 		const world::Object* o = m_world.objects().find(v.object);
-		if (!v.working || v.freeSeats <= 0 || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != self.team)
+		if (!v.working || v.freeSeats <= 0 || m_closedToBots.count(v.object) || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != self.team)
 			|| !(m_settings.typeFlags(aiTemplateOf(o->objectTemplate()->name())) & kITAir)
 			|| (me.titanCrewSkipFor == v.object && m_time < me.titanCrewSkipUntil) || !standsOn(m_world, home, v)) {
 			continue;
@@ -1985,6 +1986,45 @@ const GameWorld::VehicleInfo* BotManager::titanAircraft(const GameWorld::PlayerI
 	return best;
 }
 
+// A vehicle this bot keeps out of: one a person closed to the bots; one a driver gave up off the vehicle mesh
+// (driveToMesh), while it has no driver; one he got out of on foot, or gave up (abandonedVehicle), for 30 s or until a
+// person in it calls "get in" after that, but not where a pod can leave it.
+bool BotManager::titanRefuses(const Bot& bot, const GameWorld::PlayerInfo& self, const GameWorld::VehicleInfo& v)
+{
+	if (m_closedToBots.count(v.object)) {
+		return true;
+	}
+	if (v.driverFree && m_meshGaveUp.count(v.object) && m_vehicleNavMesh
+		&& m_vehicleNavMesh->findPolygon(ai::Vec3 {v.position.x, v.position.y, v.position.z}) < 0) {
+		return true;
+	}
+	const Bot::Radio* getIn = heardFromHuman(bot, 1);
+	GameWorld::PlayerInfo caller;
+	const uint32_t called = getIn && !heardFromHuman(bot, 0) && m_world.playerInfo(getIn->sender, caller) ? caller.vehicle : 0;
+	const auto left = [&](uint32_t vehicle, float at) {
+		return v.object == vehicle && m_time - at < 30 && !(v.object == called && getIn->at > at);
+	};
+	return (left(bot.titanRideLeft, bot.titanRideLeftAt) || left(bot.abandonedVehicle, bot.abandonedAt))
+		&& !titanPodReadyAt(v.position, v.object, self.team);
+}
+
+// Whether to press the use key for `vehicle`. The key takes the nearest entry: with one of a vehicle the bot keeps out
+// of in reach too, the press names the one meant (setAiEntryTarget), and only from inside that one's own entry radius.
+bool BotManager::titanUse(const Bot& bot, const GameWorld::PlayerInfo& self, uint32_t vehicle)
+{
+	constexpr float kMargin = 1; // m: either may move before the press is taken, a tick later
+	if (std::none_of(m_vehicles.begin(), m_vehicles.end(), [&](const GameWorld::VehicleInfo& v) {
+			return v.object != vehicle && m_world.entrySeatInReach(self.id, v.object, kMargin) >= 0 && titanRefuses(bot, self, v);
+		})) {
+		return true;
+	}
+	const int seat = m_world.entrySeatInReach(self.id, vehicle);
+	if (seat >= 0) {
+		m_world.setAiEntryTarget(self.id, vehicle, seat);
+	}
+	return seat >= 0;
+}
+
 // A bot on foot aboard its own Titan, past the guns' share: to the deck
 // aircraft it crews, over the Titan's grid, and in (the use key beside it;
 // the first free seat is the pilot's while no one flies it). Given up after
@@ -2021,7 +2061,8 @@ bool BotManager::titanCrew(Bot& bot, const GameWorld::PlayerInfo& self, SoldierI
 	// behind it), straight to one at its middle (the transports' cabin).
 	const bool outside = horizontal(entry - v->position) > 3;
 	const physics::Vec3 d = entry - self.position;
-	input.use = (physics::lengthSquared(d) < 9 || (horizontal(d) < 7 && std::fabs(d.y) < 5)) && std::fmod(m_time, 0.6f) < 0.1f;
+	input.use = (physics::lengthSquared(d) < 9 || (horizontal(d) < 7 && std::fabs(d.y) < 5)) && std::fmod(m_time, 0.6f) < 0.1f
+		&& titanUse(bot, self, v->object);
 	const uint32_t key = 0x20000000u ^ v->object;
 	titanWalk(bot, self, input, seconds, g, *home,
 		titanField(g, *home, self.team, key, g.seedOf(key, m_world.titanToLocal(home->object, entry), m_time), true, 0, outside ? v->object : 0));
@@ -2407,12 +2448,13 @@ int BotManager::titanRole(const GameWorld::PlayerInfo& self)
 	return role == plan.roles.end() ? 0 : role->second;
 }
 
-// The team's air transport on its Titan's deck with a seat free.
-const GameWorld::VehicleInfo* BotManager::titanTransport(int team, const GameWorld::TitanInfo& home)
+// The team's air transport on its Titan's deck with a seat free; `closedToo`: one a person closed to the bots as well.
+const GameWorld::VehicleInfo* BotManager::titanTransport(int team, const GameWorld::TitanInfo& home, bool closedToo)
 {
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
 		const world::Object* o = m_world.objects().find(v.object);
-		if (!v.working || v.freeSeats <= 0 || !o || !o->objectTemplate() || (o->team() != 0 && o->team() != team)
+		if (!v.working || v.freeSeats <= 0 || (!closedToo && m_closedToBots.count(v.object)) || !o || !o->objectTemplate()
+			|| (o->team() != 0 && o->team() != team)
 			|| !(m_settings.typeFlags(aiTemplateOf(o->objectTemplate()->name())) & kITAir) || !standsOn(m_world, home, v)) {
 			continue;
 		}
@@ -2521,7 +2563,7 @@ bool BotManager::titanRespawn(const GameWorld::PlayerInfo& self)
 				}
 			}
 		}
-		if (!titanTransport(self.team, *own)) {
+		if (!titanTransport(self.team, *own, true)) { // (where he spawns doesn't heed "bail out")
 			return false;
 		}
 	}
@@ -2576,10 +2618,8 @@ float BotManager::titanLayer(const Bot& bot, const GameWorld::PlayerInfo& self)
 
 // A boarder on foot on the ground: to a vehicle within 120 m with a free
 // pod seat, its own team's or no one's (an APC left beside the enemy's
-// Titan, whoever brought it; one a teammate drives within 40 m). One he
-// got out of on foot only where a pod can leave it, for 30 s or
-// until a person in it calls "get in"; none a person closed to the bots
-// ("bail out", as BBChange heeds it).
+// Titan, whoever brought it; one a teammate drives within 40 m); none he
+// keeps out of (titanRefuses).
 bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, physics::Vec3& goal)
 {
 	if (self.vehicle || titanRole(self) != 1) {
@@ -2590,19 +2630,20 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 	if (!enemy || enemy->shield || std::any_of(titans.begin(), titans.end(), [&](const auto& t) { return aboard(t, self.position); })) {
 		return false;
 	}
-	if (m_time - bot.titanRideAt > 2) {
+	if (bot.approachExitRequested && bot.approachExitRequested == bot.seatedVehicle) {
+		bot.abandonedVehicle = bot.approachExitRequested; // out this step: act notes it too, but only after this choice
+		bot.abandonedAt = m_time;
+	}
+	if (m_time - bot.titanRideAt > 2 || bot.abandonedAt > bot.titanRideAt) {
 		bot.titanRideAt = m_time;
 		bot.titanRide = 0;
 		const std::vector<physics::Vec3> spots = titanLandingSpots(enemy->team, self.team);
 		float best = 120;
-		const Bot::Radio* getIn = heardFromHuman(bot, 1);
-		GameWorld::PlayerInfo caller;
-		const uint32_t called = getIn && getIn->at > bot.titanRideLeftAt && !heardFromHuman(bot, 0) && m_world.playerInfo(getIn->sender, caller) ? caller.vehicle : 0;
 		for (const GameWorld::VehicleInfo& v : m_vehicles) {
 			const world::Object* o = m_world.objects().find(v.object);
 			const float d = horizontal(v.position - self.position);
 			if (!v.working || d >= best || !o || (o->team() != 0 && o->team() != self.team) || aboard(*enemy, v.position)
-				|| m_closedToBots.count(v.object)) {
+				|| titanRefuses(bot, self, v)) {
 				continue;
 			}
 			const std::vector<GameWorld::SeatLayout> seats = m_world.vehicleSeats(v.object);
@@ -2615,8 +2656,7 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 			for (const physics::Vec3& sp : spots) {
 				toSpot = std::min(toSpot, horizontal(sp - v.position));
 			}
-			const bool left = v.object == bot.titanRideLeft && v.object != called && m_time - bot.titanRideLeftAt < 30;
-			if (seat && ((!left && (v.driverFree ? toSpot >= 25 && toSpot <= 130 : d < 40))
+			if (seat && ((v.driverFree ? toSpot >= 25 && toSpot <= 130 : d < 40)
 				|| (toSpot <= 130 && titanPodReadyAt(v.position, v.object, self.team)))) {
 				best = d;
 				bot.titanRide = v.object;
@@ -2624,7 +2664,7 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 		}
 	}
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
-		if (bot.titanRide && v.object == bot.titanRide && !m_closedToBots.count(v.object)) {
+		if (bot.titanRide && v.object == bot.titanRide && !titanRefuses(bot, self, v)) {
 			goal = v.position;
 			return true;
 		}
@@ -2632,14 +2672,16 @@ bool BotManager::titanRideGoal(Bot& bot, const GameWorld::PlayerInfo& self, phys
 	return false;
 }
 
-// The use key beside that vehicle.
+// The use key beside that vehicle. Asked again here whether he keeps out of it: the choice is up to 3 s old, and
+// another goal can have come before titanRideGoal since, or act noted his getting out only after it.
 void BotManager::titanRide(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& input)
 {
 	if (self.vehicle || !bot.titanRide || m_time - bot.titanRideAt > 3) {
 		return;
 	}
 	for (const GameWorld::VehicleInfo& v : m_vehicles) {
-		if (v.object == bot.titanRide && !m_closedToBots.count(v.object) && horizontal(v.position - self.position) < 6) {
+		if (v.object == bot.titanRide && horizontal(v.position - self.position) < 6 && !titanRefuses(bot, self, v)
+			&& titanUse(bot, self, v.object)) {
 			input.use = !bot.usedLast;
 		}
 	}
