@@ -10187,9 +10187,10 @@ Rewritten in `GameWorld::explode`, `blastShare` and `empBlast`;
   geometry its `collisionPart` names). `Body::objectRadius`.
 - **The push on objects** (`0x005a66e0`): roots with a node that are not
   major actors (slot `0x1c4`), the blast's own object excepted (its
-  armour, `param_6`). Without armour the mod is 10000 / max(mass, 100) and
+  armour, `param_6`); nobody in a seat, who has a parent (`0x005a66f7`). Without armour the mod is 10000 / max(mass, 100) and
   the most 500; a wreck uses `wreckExplosionForceMod` / `Max` (`+0x124`,
-  `+0x128`, defaults 1 and 100). The rays pass the blast's own object
+  `+0x128`, defaults 1 and 100; the armour's slots `0x98` / `0x9c`,
+  `0x00652090` / `0x006520b0`, by its `+0x15`). The rays pass the blast's own object
   (the rewrite's reading of `0x006f2d20`'s object argument: a vehicle's or
   wreck's blast starts inside its hull).
 - **The wreck's own blast** (`0x00654120`): its armour at or below
@@ -10326,7 +10327,11 @@ commander's orbital strikes (`Commander.cpp`). The rewrite's soldier fire
 (`GameWorld::fire`) and seat fire (`fireSeatWeapon`) loop over the batch
 (`GameWorld::batchDeviation`); a guided seat round lets the gun's earlier
 firings go, not its batch-mates. (Until 2026-11 both fired one round: a
-shotgun one pellet, the EU AV a quarter of its damage.)
+shotgun one pellet, the EU AV a quarter of its damage.) Of the EU AV's four
+only the main round is LPTargetComp's (`0x005c3cb0` registers a round below
+batchSize − the fire's slot `0x108`, batchSize − 1; `0x005e30a0`): the other
+three seek the same laser point themselves and lose it when the main round
+ends (`0x005e32e0` deactivates the target; `Projectile::wireLead`).
 
 **Soldier deviation** (hand-held firearms' `SoldierDeviationComp`, class
 `0x94e1`; the object's update `0x005de980` each tick with the holder's
@@ -10779,8 +10784,11 @@ Vehicles take damage through their armour settings:
   of another team is dropped: no one's kill, and the last shooter of what it
   hit stays who he was, the giver of that one's blast in turn. It never shows
   the hit indicator (`0x005a9676`) and shakes as a blast with no instigator
-  (`0x005a70eb`; here it has no `armor.explosionForce` yet, so it shakes and
-  pushes nothing). A blast's hits are dealt together and the blasts of what
+  (`0x005a70eb`, a tenth). It pushes with `armor.explosionForce` (`+0x108`,
+  `0x0065432c`), whatever friendly fire makes of the damage and whoever gave it
+  (`0x005a9422`), and throws the wreck itself straight up by that force, at most
+  `armor.explosionForceMax` (`0x00654476`; shipped 5 to 25 for one tick, against
+  gravity's 14.73). A blast's hits are dealt together and the blasts of what
   they wreck after them (`0x005a8d00`: in the next flush; here in the same
   tick). `GameWorld::destroyVehicle`, `GameWorld::damage`. Not done: a
   commander's asset and a prop keep the shooter's own friendly fire, a
@@ -15299,9 +15307,10 @@ vehicle's riders as hit.
   division) is under 0.8, so whenever it isn't full; with another weapon
   in hand it presses the primary's select input. (Falling faster than
   1 m/s it also presses input 22.) The guided weapons' plan
-  (`0x10078570`) ends with a c_PIReload press (BAPATrigger `0x100d3110`,
-  button `0x20`, between the constant conditions `0x101166b0` /
-  `0x10116648`); the simple plan (`0x100777a0`) has none, but its Trigger
+  (`0x10078570`) has a c_PIReload press (BAPATrigger `0x100d3110`, button
+  `0x20`) under an If (`0x10079259`): the magazine empty (`0x100da0c0`) and
+  no guided round of the weapon in hand within 1000 m (NOT `0x100da3c0`), so
+  a wire-guided rocket is steered to its end; the simple plan (`0x100777a0`) has none, but its Trigger
   statements are done after a press and release (`0x1008f1e0`,
   `0x1008ecd0`), so the plan ends and the executions until the next
   think run the weapon handling without `+0x188`. `BotManager::
@@ -15324,9 +15333,17 @@ vehicle's riders as hit.
   the bots never toggle it; burst fire then takes a burst a tap). Anything else gets Trigger (0x1008f1e0, once):
   pressed on one plan execution, let go on the next. Fire rate and
   distance play no part. So the assault rifles, machine guns and the like
-  hold; pistols, shotguns, snipers, rockets and tank guns tap.
+  hold; pistols, shotguns, snipers, rockets and tank guns tap. A guided
+  weapon always taps, on a seat too (0x100784dd), automatic or not: the
+  walkers' rockets and `static_ap`. The press stays down over the turns the
+  bot is skipped.
 - **Heat** (0x100d9000, 0x100d9040): with `heatAddWhenFire` over 0, the
-  trigger stops at heat 0.8 and starts again at 0.5.
+  trigger stops at heat 0.8 and starts again at 0.5. Only the simple plan
+  (0x100777a0, at 0x10077acb) has the condition, on the chosen weapon's own
+  heat. A vehicle's guided weapon gets other fire statements (0x1007a2e6,
+  0x1007cc27 → 0x100781e0) without it: the walkers' rockets don't wait for
+  the hot gun beside them, and they and `static_ap` fire until they
+  overheat.
 - **Teammates:** a teammate crossing the line of fire within 5 m holds
   the trigger for 1 s (0x100dad90) for firearms and snipers that aren't
   thrown.
@@ -17040,8 +17057,9 @@ keeps no copy). Kept as the binary does it.
   `stamina`, a vehicle's `GameWorld::vehicleStamina`). A human's
   attention on the bot is the sensing agent's newest record of him (the
   map +0x84 read by 0x100eb7f0, filled by 0x100ebdd0; `humanAttends`).
-  Stand-ins: no bot is an auto controller (the +0x264 flag: the drones' and silos' controllers aren't bots here); no wire-guided weapon holds a target
-  (LPTargetComp's target isn't modelled); the area guard's per-side spot
+  Stand-ins: no bot is an auto controller (the +0x264 flag: the drones' and silos' controllers aren't bots here); a wire-guided weapon's x10
+  (`0x10075a3e`: it guides a round, slot `0x13c`) is set for a hand launcher
+  only, not for a seat's gun; the area guard's per-side spot
   is the control point (0x100623c0 starts it at the area's position) and
   its per-side radius (+0x98 + 4 team: the spot's distance to the area's
   +0x118 point) the control point's radius. C4's guard on a moving

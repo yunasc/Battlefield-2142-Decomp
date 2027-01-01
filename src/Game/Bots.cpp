@@ -541,6 +541,18 @@ int guidanceKind(const world::ObjectTemplate* weapon)
 	return 0;
 }
 
+// The round the player's hand launcher guides now (the weapon in hand, 0x100f08f0 -> 0x005e2410: LPTargetComp's
+// +0x54): a volley's main round, until it ends, the launcher reloads or is put away.
+static const Projectile* wiredRound(const GameWorld& world, int player)
+{
+	for (const Projectile& p : world.projectiles()) {
+		if (p.player == player && p.alive && p.wireEndsWithWeapon && !p.wireLost && !p.wireLead) {
+			return &p;
+		}
+	}
+	return nullptr;
+}
+
 // The weapon choice (0x10074ef0), for each weapon of the bot's object
 // (its armament, vt+0x1c) in order:
 //   - only a usable one (slot 0x1c) of type FireArm, C4, Revive,
@@ -569,8 +581,8 @@ int guidanceKind(const world::ObjectTemplate* weapon)
 //     guard (strategicAreaGuard) holds, nor with the target inside that
 //     area; then explosivePick;
 //   - an empty magazine of an unguided weapon that reloads by itself in
-//     more than 1.9 s: the score 0.1; wire guided (3) with a target
-//     locked: x10; without the bonus, below minRange x (0.1 - 0.09 min(1,
+//     more than 1.9 s: the score 0.1; wire guided (3) with a round
+//     in flight that it guides: x10; without the bonus, below minRange x (0.1 - 0.09 min(1,
 //     (minRange - d) / 5)), beyond maxRange x (1 - 0.9 min(1, (d -
 //     maxRange) / 5)); an empty magazine x0.33.
 // The best score above 0 wins.
@@ -3991,6 +4003,12 @@ physics::Vec3 flatUnit(const physics::Vec3& v)
 }
 } // namespace
 
+float BotManager::flightGround(float x, float z) const
+{
+	const std::optional<float> height = m_aerialHeights ? m_aerialHeights->at(x, z) : std::nullopt;
+	return height ? *height : m_world.terrainHeight(x, z);
+}
+
 // The pilot's plans (AIDLL; the controllers in src/AI/Heli):
 //  - BBPGotoWaypoint3d (0x10067690): no mesh, no path, no strategic
 //    waypoints: straight to the goal, hovering 25 m over the highest of it
@@ -4111,7 +4129,7 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	}
 	const auto hover = [&](const physics::Vec3& spot) {
 		physics::Vec3 p = spot;
-		p.y = m_world.terrainHeight(spot.x, spot.z) + 25;
+		p.y = flightGround(spot.x, spot.z) + 25; // 0x1006b045
 		pilot.flyTo(toAi(p), 25);
 	};
 
@@ -4126,6 +4144,11 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 	const bool own = !titanMode && armed && self.seat == 0 && !waiting && !breaking && m_settings.pilotsHunt();
 	const bool evading = own && (bot.heli.airborne || hag > 5) && evade(bot, self, *vehicle, pilot);
 	const bool hunting = evading || (own && hunt(bot, self, *vehicle, pilot, rootAi, dt, seconds, input));
+	// The original's plans clear what the level's flight heights hold, buildings too. The enhanced flight (the hunt,
+	// the break-off, the Titan's sorties) goes by the bare terrain.
+	if (!hunting && !breaking && !titanMode) {
+		sense.terrain = [this](float x, float z) { return flightGround(x, z); };
+	}
 	if (breaking) {
 		bot.flyState = "break off";
 		pilot.flyTo(toAi(at + bot.airBreak * 150.0f + physics::Vec3 {0, sense.climb, 0}), 25);
@@ -4217,8 +4240,7 @@ bool BotManager::fly(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput& 
 			bot.heliPlanned = true;
 			bot.heliGoal = bot.goal;
 			bot.heliHover = bot.goal;
-			bot.heliHover.y = ai::heliHoverHeight(toAi(bot.goal),
-								  [this](float x, float z) { return m_world.terrainHeight(x, z); })
+			bot.heliHover.y = ai::heliHoverHeight(toAi(bot.goal), [this](float x, float z) { return flightGround(x, z); })
 				+ 25;
 			bot.heliWaitUntil = bot.heli.airborne ? -1.0f : m_time + 10;
 		}
@@ -4928,9 +4950,9 @@ void BotManager::planFire(Bot& bot, const GameWorld::PlayerInfo& self, bool gunn
 // read by 0x100eb7f0; -1000 with none) is under 9995 s old, which is
 // nearly always. No target is run by an auto
 // controller (+0x264: set by 0x100c8d20 and IAIAutoControllersManager's
-// 0x1004d140 / 0x1004d8e0; the rewrite's drones and silos aren't bots), and
-// no wire-guided weapon holds a target for a bot (the LPTargetComp's
-// target isn't modelled). The choice reads +0x248 as the fire plan's
+// 0x1004d140 / 0x1004d8e0; the rewrite's drones and silos aren't bots). A
+// hand launcher counts as locked while it guides a round (slot 0x13c:
+// LPTargetComp's +0x54). The choice reads +0x248 as the fire plan's
 // last plan left it (0x100795a0 -> 0x100d11c0 when 0x100775f0 finds the
 // spot: fireKeepsToOrder, bot.orderMove).
 void BotManager::pickWeapon(Bot& bot, const GameWorld::PlayerInfo& self, const std::vector<GameWorld::PlayerInfo>& players)
@@ -5084,6 +5106,7 @@ void BotManager::pickWeapon(Bot& bot, const GameWorld::PlayerInfo& self, const s
 			o.maxRange = std::max(o.maxRange, 100.0f);
 		}
 		o.guidance = guidanceKind(t);
+		o.locked = !self.vehicle && slot == self.inHandSlot && wiredRound(m_world, self.id) != nullptr;
 		o.firesThroughTransparent = w.firesThroughTransparent;
 		o.emp = w.emp;
 		if (const GameWorld::WeaponAmmo* a = ammoOf(ammo, name); a && a->magSize >= 0) {
@@ -8080,9 +8103,9 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		// target's motion on x and z over the time to it at the closing
 		// speed (|Vr - Vt|, Vr the bot's facing x 20 without a round) when
 		// that is under 2.5 s. The lead is in the point: the aim leads no more.
-		const Projectile* round = nullptr;
+		const Projectile* round = guidance == 3 ? wiredRound(m_world, self.id) : nullptr;
 		for (const Projectile& p : m_world.projectiles()) {
-			if (p.player == self.id && p.alive && !p.resting && p.settings && (p.settings->seek != ProjectileSettings::Seek::None || p.wireMaxDistance > 0)) {
+			if (guidance != 3 && p.player == self.id && p.alive && !p.resting && p.settings && (p.settings->seek != ProjectileSettings::Seek::None || p.wireMaxDistance > 0)) {
 				round = &p;
 			}
 		}
@@ -8182,7 +8205,9 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	}
 	const bool poseSettled = m_time - bot.poseRequested >= 0.8f || self.vehicle;
 	const world::ObjectTemplate* gun = m_world.templates().find(weaponTemplate);
-	if (settingNumber(gun, "heatAddWhenFire", 0) > 0) {
+	// The simple plan's alone: a guided weapon's (0x1007a2e6, 0x1007cc27 -> 0x100781e0) has no heat condition. self.heat
+	// is the seat's PIFire gun's, not that of the walkers' rockets beside it.
+	if (guidanceKind(gun) == 0 && settingNumber(gun, "heatAddWhenFire", 0) > 0) {
 		if (!bot.heatStop && self.heat >= 0.8f) {
 			bot.heatStop = true;
 		} else if (bot.heatStop && self.heat <= 0.5f) {
@@ -8229,6 +8254,10 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 		input.fire = ready && !bot.tapped;
 	} else if (weapon.type == WeaponAi::FireAndForget) {
 		input.fire = ready && !bot.firedLast;
+	} else if (automatic && guidanceKind(gun) != 0) {
+		// On a seat too (0x1007a2e6, 0x1007cc27 -> 0x100781e0), down over the turns skipped between. By this trigger's
+		// own state: a new plan's starts up, so the gun held before on the other one doesn't delay the walkers' rockets.
+		input.fire = ready && !(fireGroup == 1 ? bot.lastInput.altFire : bot.lastInput.fire);
 	} else if (automatic) {
 		input.fire = ready;
 	} else {
@@ -8240,9 +8269,11 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	}
 	// An empty magazine in hand on foot is reloaded here:
 	//  - a guided weapon's own plan (0x10078570, for a weapon whose +0x6c
-	//    isn't 0; the rewrite runs this plan for it) ends its sequence with
-	//    a press of c_PIReload (BAPATrigger 0x100d3110 with button 0x20
-	//    between the constant conditions 0x101166b0 / 0x10116648);
+	//    isn't 0; the rewrite runs this plan for it) has a press of
+	//    c_PIReload (BAPATrigger 0x100d3110 with button 0x20) under an If
+	//    (0x10079259): the magazine empty (0x100da0c0) and no guided round
+	//    of the weapon in hand within 1000 m of the bot (NOT 0x100da3c0),
+	//    as the reload would take the round's guidance;
 	//  - the simple plan (0x100777a0) has no reload. Its Trigger statements
 	//    are done after a press and release (0x1008f1e0, 0x1008ecd0: the
 	//    outputs 1/1), so the plan ends, the plan maker (0x1007cf10) builds
@@ -8254,8 +8285,10 @@ void BotManager::fire(Bot& bot, const GameWorld::PlayerInfo& self, SoldierInput&
 	//    rewrite's stand-in, also for a sidearm the original would only swap
 	//    for the primary there).
 	if (!self.vehicle && self.roundsInMag == 0) {
+		const Projectile* round = wiredRound(m_world, self.id);
 		input.fire = false;
-		input.reload = !bot.reloadedLast;
+		input.reload = !bot.reloadedLast
+			&& !(round && physics::lengthSquared(round->position - self.position) < 1000.0f * 1000.0f);
 		refusal = "no_rounds";
 	}
 	// A gun of a seat: the vehicle plan (0x100795a0) built while the

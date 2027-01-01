@@ -1879,10 +1879,17 @@ void GameWorld::destroyVehicle(Body& body, int attacker)
 	blast.explosionDamage = number(t, "armor.explosionDamage", 0);
 	blast.explosionRadius = number(t, "armor.explosionRadius", 0);
 	blast.explosionMaterial = integer(t, "armor.explosionMaterial", 0);
+	blast.explosionForce = number(t, "armor.explosionForce", 0); // +0x108 (0x0065432c)
 	if (const auto effect = t.settings().find("armor.explosionEffect"); effect != t.settings().end()) {
 		blast.endEffect = effect->second;
 	}
-	if (blast.explosionRadius > 0 && !body.destroyNow) {
+	if (blast.explosionDamage > 0 && !body.destroyNow) { // 0x00654304
+		// It leaves its own object out, which goes straight up by the force as it is, at most
+		// explosionForceMax (+0x110): 0x00654476..0x006544dc, after the blast there; not a major actor.
+		if (!body.majorActor) {
+			wake(body);
+			body.body.addForce({}, {0, std::min(blast.explosionForce, number(t, "armor.explosionForceMax", 10)), 0});
+		}
 		// Its giver is the armour's last shooter (0x0065431b), who may have been dropped as the killing hit's
 		// (damage); its team the wreck's, the crew being out by now (0x004cd390): a body that is no control
 		// object has none (0x004c0fd7). One wrecked by a blast waits for the rest of it: 1.51 deals a blast's
@@ -2904,6 +2911,7 @@ void GameWorld::fire(const Player& player, float aimPitch)
 	// fire.batchSize projectiles (FireComp 0x005f31d0), the first the main
 	// round, the rest sub-projectiles.
 	const int batch = player.weapon->settings().batchSize;
+	uint32_t wireLead = 0;
 	for (int index = 0; index < batch; ++index) {
 		physics::Vec3 direction = straight;
 		// Each strays by the weapon's soldier deviation (0x005f5540): two
@@ -2966,6 +2974,11 @@ void GameWorld::fire(const Player& player, float aimPitch)
 			p.wireWeapon = player.weaponObject;
 			p.wireVehicle = player.vehicle;
 			limitInWorld(firer, *gun, p);
+			if (p.wireEndsWithWeapon && batch > 1) {
+				p.serial = p.serial ? p.serial : ++m_projectileSerial;
+				p.wireLead = wireLead;
+				wireLead = wireLead ? wireLead : p.serial;
+			}
 		}
 		launchLocked(p, firer, gun ? gun->name() : player.weaponTemplate);
 		// A tracer round (0x005f2bb0): its tracer starts at the muzzle as
@@ -3609,7 +3622,9 @@ void GameWorld::explode(const physics::Vec3& at, const ProjectileSettings& setti
 		// is under a fifth of the blast's (*0x00a6ab24 = 5).
 		float share = 1;
 		uint32_t first = 0;
-		if (firstHit(at, position, first, exclude) && (first != body.object || hitPoints(body.object) < 0)) {
+		// A wreck's hit points are below 0 and it keeps its armour (+0x15 set).
+		const bool armoured = hitPoints(body.object) >= 0 || body.wreckTime >= 0;
+		if (firstHit(at, position, first, exclude) && (first != body.object || !armoured)) {
 			if (body.objectRadius < radius / 5) {
 				continue;
 			}
@@ -3633,7 +3648,7 @@ void GameWorld::explode(const physics::Vec3& at, const ProjectileSettings& setti
 		blast.line.y *= yMod;
 		blast.axes = body.body.rotation;
 		blast.falloff = falloff(distance);
-		if (hitPoints(body.object) < 0) {
+		if (!armoured) {
 			blast.forceMod = 10000.0f / std::max(body.mass, 100.0f);
 			blast.forceMax = 500;
 		} else if (body.wreckTime >= 0) {
@@ -3756,6 +3771,9 @@ void GameWorld::explode(const physics::Vec3& at, const ProjectileSettings& setti
 		}
 		const float amount = falloff(distance) * share * settings.explosionDamage;
 		hits.push_back({target.object, amount});
+		if (target.vehicle) {
+			continue; // no push on what has a parent (0x005a66f7), or it would throw him once he is out
+		}
 		// The push (0x005a66e0): kept for the ragdoll (0x005ee4d0) and given
 		// to the soldier's node (slot 0xa4 -> 0x7c: its acceleration).
 		const world::ObjectTemplate* t = soldier->objectTemplate();
@@ -4573,6 +4591,12 @@ void GameWorld::steerSeeker(Projectile& p, float seconds)
 	// firearm's disable (0x005c42f0) calls LPTargetComp's slot 0x64
 	// (0x005e2320), which stops the round's guidance and drops it (+0x54).
 	if (p.wireEndsWithWeapon && (shooter->vehicle != p.wireVehicle || shooter->weaponObject != p.wireWeapon)) {
+		p.wireLost = true;
+		return;
+	}
+	// The volley's main round gone: LPTargetComp (0x005e32e0) deactivates the target the others sought themselves.
+	if (p.wireLead && std::none_of(m_projectiles.begin(), m_projectiles.end(),
+			[&](const Projectile& lead) { return lead.serial == p.wireLead && lead.alive; })) {
 		p.wireLost = true;
 		return;
 	}

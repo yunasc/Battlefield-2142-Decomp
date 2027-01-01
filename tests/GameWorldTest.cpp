@@ -3923,6 +3923,65 @@ TEST(GameWorld_InfantryWireGuidanceEndsWhenTheLauncherIsPutAway)
 	}
 }
 
+// LPTargetComp guides only a volley's main round (eu_av: batchSize 4): 0x005c3cb0 registers it alone, the others seek
+// the same laser point themselves. One of them gone changes nothing; the main one gone, its end (0x005e32e0) switches
+// the point off and the rest fly straight on, fire held or not.
+TEST(GameWorld_WiredVolleyIsLetGoWithItsMainRound)
+{
+	Range range;
+	auto* launcher = range.templates.find("eu_ar_rifle");
+	launcher->settings()["projectileTemplate"] = "missile";
+	launcher->settings()["velocity"] = "40";
+	launcher->settings()["fire.batchSize"] = "4";
+	launcher->settings()["ammo.magSize"] = "1";
+	launcher->settings()["ammo.nrOfMags"] = "4";
+	launcher->settings()["ammo.reloadTime"] = "0.2";
+	launcher->settings()["fire.busyUntilButtonRelease"] = "1";
+	launcher->settings()["target.targetSystem"] = "TSWireGuided";
+	launcher->settings()["target.disableGuidanceOnReload"] = "1";
+	auto* missile = range.templates.create("GenericProjectile", "missile");
+	missile->settings()["seek.targetType"] = "TTUnique";
+	missile->settings()["seek.trackingDelay"] = "0.01";
+	missile->settings()["follow.maxYaw"] = "0.45";
+	missile->settings()["follow.maxPitch"] = "0.85";
+	missile->settings()["gravityModifier"] = "0";
+	missile->settings()["timeToLive"] = "CRD_NONE/10/0/0";
+	CHECK(range.world->spawnPlayer(2) != nullptr);
+	range.world->autoReload = true;
+	game::SoldierInput input;
+	input.fire = true;
+	input.aimPitch = 3;
+	// The view turns, then `ticks` pass; how far each round has turned meanwhile.
+	const auto turned = [&](float turn, int ticks) {
+		std::vector<float> from, by;
+		const auto heading = [](const game::Projectile& p) { return std::atan2(p.velocity.x, p.velocity.z); };
+		for (const game::Projectile& p : range.world->projectiles()) from.push_back(heading(p));
+		for (int i = 0; i < ticks; ++i) {
+			input.turn = i ? 0 : turn;
+			range.world->setPlayerInput(input);
+			range.world->tick(1 / 30.0f);
+		}
+		for (const game::Projectile& p : range.world->projectiles()) by.push_back(heading(p) - from[by.size()]);
+		return by;
+	};
+	const auto end = [&](size_t round) { // as a hit takes it
+		const_cast<game::Projectile&>(range.world->projectiles()[round]).alive = false;
+		range.world->tick(1 / 30.0f);
+	};
+	range.world->setPlayerInput(input);
+	range.world->tick(1 / 30.0f);
+	CHECK(range.world->projectiles().size() == 4);
+	if (range.world->projectiles().size() != 4) return;
+	end(2);
+	CHECK(range.world->projectiles().size() == 3);
+	for (const float by : turned(30, 15)) CHECK(by > 0.08f); // a sub-round gone: the three still steer
+	end(0);
+	CHECK(range.world->projectiles().size() == 2);
+	for (const float by : turned(-50, 15)) CHECK(std::fabs(by) < 0.01f);
+	for (const game::Projectile& p : range.world->projectiles()) CHECK(p.wireLost);
+	CHECK(!range.world->playerWeapon()->reloading()); // fire held throughout
+}
+
 // A wire-guided round that goes out of the shooter's sight stays guided
 // (0x005e27a0: a cut line returns at 0x005e2ac5 without moving the target
 // and keeps the guided round +0x64): it chases the last point while the
@@ -9449,6 +9508,254 @@ TEST(GameWorld_WrecksBlastOnItsGiversOwn)
 			CHECK(points == (his ? 0 : 1));
 		}
 	}
+}
+
+namespace {
+
+// Cars that hang in the air (no gravity), so that a blast's push alone moves them.
+struct HangingRange : BurnRange {
+	explicit HangingRange(const char* force, const char* most = "5000") : BurnRange(0, false)
+	{
+		explosive("40", "12");
+		world::ObjectTemplate* jeep = templates.find("jeep");
+		jeep->settings()["gravityModifier"] = "0";
+		jeep->settings()["armor.criticalDamage"] = "0";
+		jeep->settings()["armor.dontUseWreck"] = "1"; // the wreck's shape would wake it
+		jeep->settings()["armor.explosionForce"] = force;
+		jeep->settings()["armor.explosionForceMod"] = "16";
+		jeep->settings()["armor.explosionForceMax"] = most;
+		templates.find("us_light_soldier")->settings()["armor.explosionForceMod"] = "25";
+		templates.find("us_light_soldier")->settings()["armor.explosionForceMax"] = "1000";
+		templates.find("pac_light_soldier")->settings() = templates.find("us_light_soldier")->settings();
+	}
+	uint32_t hang(float x, int team)
+	{
+		world::Object* o = objects.create(templates.find("jeep"), {x, 200, 40});
+		o->setTeam(team);
+		run(1);
+		return o->id();
+	}
+	world::Vec3 position(uint32_t id) const { return objects.find(id)->position(); }
+	// How fast each goes the tick after the push it has had since the last one.
+	std::vector<world::Vec3> speeds(const std::vector<uint32_t>& ids)
+	{
+		std::vector<world::Vec3> v;
+		run(1);
+		for (const uint32_t id : ids) v.push_back(position(id));
+		run(1);
+		for (size_t i = 0; i < ids.size(); ++i) {
+			const world::Vec3 p = position(ids[i]);
+			v[i] = {(p.x - v[i].x) * 30, (p.y - v[i].y) * 30, (p.z - v[i].z) * 30};
+		}
+		return v;
+	}
+	// The speed an acceleration for a tick leaves (0x005a66e0's slot 0xa4), measured as above.
+	static float after(float push) { return push / 30 * physics::tuning::kLinearDamping * (1 + physics::tuning::kLinearDamping) / 2; }
+	// The push on a car of mod 16 `d` metres off a blast of `force` that reaches 12 m.
+	static float push(float force, float mod, float d) { return force * mod * std::min(1 - (d - 2.4f) / 9.6f, 1.0f) / d; }
+};
+
+} // namespace
+
+// The push of a wreck's own blast, armor.explosionForce (0x0065432c, 0x005a66e0):
+// the same whoever gave it, and where friendly fire leaves no damage (0x005a9422
+// doesn't ask). The wreck isn't in it but goes straight up by the force itself
+// (0x00654476). The numbers are 1.51's own code's, run on stand-in objects.
+TEST(GameWorld_WrecksBlastPushes)
+{
+	enum { Nobody, A, Mate };
+	const struct {
+		const char* what;
+		const char* force;
+		const char* most;
+		int by, team; // the giver and the wreck's team; the car and the soldier near it are of team 1
+		float percent, car, up; // friendly fire, the car's speed away, the wreck's up
+		bool hurts = true;
+		const char* damage = "40";
+		bool major = false;
+	} cases[] = {
+		{"A's", "15", "5000", A, 0, 100, 25, 15},
+		{"no one's", "15", "5000", Nobody, 0, 100, 25, 15},
+		{"A's, dropped for the wreck's team", "15", "5000", A, 2, 100, 25, 15},
+		{"team 1's own, friendly fire 0 %", "15", "5000", A, 1, 0, 25, 15, false},
+		{"at most 9", "15", "9", A, 0, 100, 1.5f, 9},
+		{"no force", "0", "5000", A, 0, 100, 0, 0},
+		{"no damage, no blast", "15", "5000", A, 0, 100, 0, 0, false, "0"},
+		{"a major actor's", "15", "5000", A, 0, 100, 25, 0, true, "40", true},
+	};
+	float soldier = 0;
+	for (const auto& c : cases) {
+		HangingRange range(c.force, c.most);
+		range.explosive(c.damage, "12");
+		range.world->setFriendlyFire({c.percent, c.percent, c.percent, c.percent});
+		range.templates.find("jeep")->settings()["isMajorActor"] = c.major ? "1" : "0";
+		const uint32_t bomb = range.hang(0, c.team);
+		range.templates.find("jeep")->settings()["isMajorActor"] = "0";
+		const uint32_t near = range.hang(6, 1), man = range.stand(range.b, -5);
+		range.run(40); // both asleep by now
+		range.world->setSoldierPosition(man, {-5, 199, 40});
+		range.run(1);
+		const float fell = range.position(man).y;
+		range.world->applyDamage(bomb, 1000, c.by == A ? range.a : -1);
+		const float lost[2] {100 - range.world->hitPoints(near), 100 - range.world->hitPoints(man)};
+		const auto v = range.speeds({bomb, near});
+		const float flew = range.position(man).y - fell;
+		std::fprintf(stderr, "  %s: the car %.3f m/s away (%.1f lost), the wreck %.3f up, the soldier %.3f m in two ticks (%.1f lost)\n", c.what, v[1].x,
+			lost[0], v[0].y, flew, lost[1]);
+		CHECK(std::fabs(v[1].x - range.after(c.car)) < 0.005f && std::fabs(v[1].y) < 0.005f);
+		CHECK(std::fabs(v[0].y - range.after(c.up)) < 0.005f && std::fabs(v[0].x) < 0.005f);
+		CHECK(c.hurts ? lost[0] > 1 && lost[1] > 1 : lost[0] == 0 && lost[1] == 0);
+		if (std::string(c.what) == "A's") soldier = flew;
+		if (c.car > 0) {
+			CHECK(soldier > 0 && std::fabs(flew - soldier) < 1e-4f);
+		} else {
+			CHECK(flew < 0);
+		}
+	}
+}
+
+// A chain: what the first wreck's blast pushes is pushed as the whole car it
+// was, and its own blast pushes the next. The blast a wreck ends with is another
+// one, with armor.wreckExplosionForce (+0x120, 0x00654655).
+TEST(GameWorld_WrecksBlastPushesInAChain)
+{
+	{
+		HangingRange range("15");
+		range.explosive("150", "12");
+		const uint32_t first = range.hang(0, 0), next = range.hang(6, 0), last = range.hang(14, 0);
+		range.world->setHitPoints(next, 50);
+		range.world->applyDamage(first, 1000, range.a);
+		CHECK(range.wrecked == (std::vector<int64_t> {range.a, range.a}));
+		const auto v = range.speeds({next, last});
+		std::fprintf(stderr, "  the next car %.3f m/s, the last %.3f\n", v[0].x, v[1].x);
+		CHECK(std::fabs(v[0].x - range.after(range.push(15, 16, 6))) < 0.005f);
+		CHECK(std::fabs(v[1].x - range.after(range.push(15, 16, 8))) < 0.005f); // 14 m from the first
+	}
+	HangingRange range("15");
+	world::ObjectTemplate* jeep = range.templates.find("jeep");
+	jeep->settings()["armor.wreckHitPoints"] = "50";
+	jeep->settings()["armor.timeToStayAsWreck"] = "1";
+	jeep->settings()["armor.wreckExplosionDamage"] = "10";
+	jeep->settings()["armor.wreckExplosionRadius"] = "12";
+	jeep->settings()["armor.wreckExplosionMaterial"] = "69";
+	jeep->settings()["armor.wreckExplosionForce"] = "30";
+	const uint32_t bomb = range.hang(0, 0), near = range.hang(6, 0);
+	range.world->applyDamage(bomb, 1000, range.a);
+	const float firstSpeed = range.speeds({near})[0].x;
+	float speed = 0, d = 0;
+	for (int i = 0; i < 60 && range.objects.find(bomb); ++i) {
+		d = range.position(near).x;
+		range.run(1);
+		speed = (range.position(near).x - d) * 30;
+	}
+	CHECK(!range.objects.find(bomb));
+	const float gained = range.speeds({near})[0].x - speed;
+	std::fprintf(stderr, "  the first blast %.3f m/s, the one the wreck ends with %.3f more at %.2f m\n", firstSpeed, gained, d);
+	CHECK(std::fabs(firstSpeed - range.after(range.push(15, 16, 6))) < 0.005f);
+	CHECK(std::fabs(gained - range.after(range.push(30, 16, d))) < 0.05f);
+}
+
+// What a blast pushes by (0x005a66e0), a wreck's or a round's: a wreck goes by
+// armor.wreckExplosionForceMod / Max (0x00652090, 0x006520b0), though its hit
+// points are spent, and someone in a seat isn't pushed (0x005a66f7), nor thrown
+// by it once he gets out.
+TEST(GameWorld_BlastPushesWrecksAndNobodySeated)
+{
+	const struct {
+		const char* mod;
+		const char* most;
+		float push;
+	} cases[] = {{"8", "5000", 12.5f}, {"1", "10", 1.5625f}, {"8", "60", 10}, {nullptr, nullptr, 1.5625f}}; // not 10000 / mass
+	for (const bool round : {false, true}) {
+		for (const auto& c : cases) {
+			HangingRange range("15");
+			range.explosive("150", "12");
+			world::ObjectTemplate* jeep = range.templates.find("jeep");
+			physics::CollisionMeshFile mesh = solidBoxMesh(1);
+			mesh.geometries[0].subGeometries.push_back(mesh.geometries[0].subGeometries[0]); // the wreck's: the ray to it meets it first
+			range.collisionTemplates.add("wreck_mesh", mesh);
+			jeep->settings()["collisionMesh"] = "wreck_mesh";
+			jeep->settings()["armor.dontUseWreck"] = "0";
+			if (c.mod) jeep->settings()["armor.wreckExplosionForceMod"] = c.mod;
+			if (c.most) jeep->settings()["armor.wreckExplosionForceMax"] = c.most;
+			world::ObjectTemplate* same = range.templates.create("GenericProjectile", "same");
+			same->components().push_back("DefaultDetonationComp");
+			same->settings()["detonation.explosionDamage"] = "1";
+			same->settings()["detonation.explosionRadius"] = "12";
+			same->settings()["detonation.explosionForce"] = "15";
+			same->settings()["detonation.explosionMaterial"] = "69";
+			const uint32_t first = range.hang(0, 0), next = range.hang(6, 0);
+			if (!round) range.world->setHitPoints(next, 50); // the first's blast wrecks it, and its own pushes the first back
+			range.world->applyDamage(first, 1000, range.a);
+			if (round) CHECK(range.world->detonate("same", {0, 200, 46}, range.a));
+			const world::Vec3 v = range.speeds({first})[0];
+			const float away = round ? -v.z : -v.x;
+			std::fprintf(stderr, "  a wreck of mod %s, max %s by %s: %.3f m/s\n", c.mod ? c.mod : "-", c.most ? c.most : "-", round ? "a round" : "the next one's blast", away);
+			CHECK(std::fabs(away - range.after(c.push)) < 0.005f);
+		}
+	}
+	float out[2] {};
+	for (const bool on : {false, true}) {
+		HangingRange range(on ? "15" : "0");
+		range.templates.find("jeep")->settings()["gravityModifier"] = "1";
+		range.park({6, 1, 40}, 1, {range.b});
+		range.world->applyDamage(range.car, 1000, range.a);
+		CHECK(range.world->hitPoints(range.info(range.b).soldier) < 100);
+		range.run(60);
+		game::SoldierInput use;
+		use.use = true;
+		range.world->setInput(range.b, use);
+		range.run(1);
+		range.world->setInput(range.b, {});
+		range.run(1);
+		CHECK(range.info(range.b).vehicle == 0);
+		const physics::Vec3 from = range.info(range.b).position;
+		range.run(1);
+		out[on] = range.info(range.b).position.x - from.x;
+		std::fprintf(stderr, "  force %d: out of his seat he goes %.3f m in a tick\n", on ? 15 : 0, out[on]);
+	}
+	CHECK(std::fabs(out[1] - out[0]) < 1e-3f);
+}
+
+// The camera shake of a wreck's own blast (0x005a6e70): a tenth of a round's,
+// whoever gave it, for it names no instigator (0x00654340, 0x005a70eb).
+TEST(GameWorld_WrecksBlastShakes)
+{
+	const auto shake = [](const char* force, float distance, bool given, bool round = false, bool seated = false) {
+		BurnRange range(0, false);
+		range.explosive("300", "7");
+		range.templates.find("jeep")->settings()["armor.explosionForce"] = force;
+		world::ObjectTemplate* same = range.templates.create("GenericProjectile", "same");
+		same->components().push_back("DefaultDetonationComp");
+		same->settings()["detonation.explosionDamage"] = "300";
+		same->settings()["detonation.explosionRadius"] = "7";
+		same->settings()["detonation.explosionForce"] = force;
+		same->settings()["detonation.explosionMaterial"] = "69";
+		CHECK(range.world->spawnPlayer(2) != nullptr);
+		const uint32_t ride = seated ? range.park({0, 1, 40 + distance}, 0, {}) : 0;
+		range.world->setSoldierPosition(range.world->playerObject(), {seated ? 2.0f : 0.0f, 0, 40 + distance});
+		game::SoldierInput use;
+		use.use = seated;
+		range.world->setPlayerInput(use);
+		range.run(1);
+		range.world->setPlayerInput({});
+		range.run(1);
+		CHECK(range.info(range.world->localPlayer()).vehicle == ride);
+		range.world->takeCameraShake();
+		if (round) {
+			CHECK(range.world->detonate("same", {0, 1, 40}, range.a));
+		} else {
+			range.world->applyDamage(range.car, 1000, given ? range.a : -1);
+		}
+		const float amount = range.world->takeCameraShake();
+		std::fprintf(stderr, "  %s, force %s at %g m%s: %.4f\n", round ? "a round" : given ? "A's wreck" : "no one's wreck", force, distance, seated ? ", seated" : "", amount);
+		return amount;
+	};
+	const auto is = [](float amount, float expected) { return std::fabs(amount - expected) < 2e-3f; };
+	CHECK(is(shake("15", 5, true), 0.22857f) && is(shake("15", 5, false), 0.22857f));
+	CHECK(is(shake("15", 5, true, true), 2.28571f));
+	CHECK(is(shake("15", 5, true, false, true), 0.04571f));
+	CHECK(shake("15", 22, true) == 0 && shake("0", 5, true) == 0);
 }
 
 // What isn't a burn stays as it was, whoever hit last: this says nothing of

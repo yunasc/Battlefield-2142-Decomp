@@ -9180,6 +9180,114 @@ TEST(Bots_HeldTriggerLetsGo)
 	}
 }
 
+// Only the simple fire plan stops at heat 0.8 (0x100777a0, the condition 0x100d9000 on the chosen weapon); a guided
+// weapon's statements have no heat condition (0x1007a2e6, 0x1007cc27 -> 0x100781e0). So the walkers' rockets on
+// PIAltFire neither wait for the hot gun on PIFire nor spare themselves the overheat; nor does static_ap, whose one
+// guided gun is on PIFire. Their trigger is pressed on one turn and let go on the next (0x1008f751), the gun's is held.
+TEST(Bots_SeatRocketsIgnoreTheGunsHeat)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	for (const int run : {1, 2, 3, 16, -1, -2, -3, -16}) {
+		const bool alone = run < 0; // no gun beside the rockets
+		const int count = std::abs(run), index = alone ? 0 : 1;
+		CarField field(gameDir);
+		field.templates.create("GenericProjectile", "bullet")->settings()["damage"] = "1";
+		field.templates.create("Soldier", "pac_light_soldier")->settings()["armor.maxHitPoints"] = "100";
+		field.addCar("car_c", alone ? "car_rockets" : "car_gun");
+		field.templates.create("GenericFireArm", alone ? "car_gun" : "car_rockets")->settings()["projectileTemplate"] = "bullet";
+		if (!alone) {
+			field.templates.find("car_c_base")->children().push_back({"car_rockets", {0, 0.1f, 0}, {}});
+		}
+		// The PAC walker's rates and heat, but the gun cools ten times slower: 6 s from 0.8 down to 0.5.
+		const std::vector<std::pair<const char*, std::vector<std::pair<const char*, const char*>>>> guns = {
+			{"car_gun", {{"fire.fireInput", "PIFire"}, {"fire.roundsPerMinute", "450"}, {"heatAddWhenFire", "0.05"},
+							{"coolDownPerSec", "0.05"}, {"overheatPenalty", "2.5"}}},
+			{"car_rockets", {{"fire.fireInput", alone ? "PIFire" : "PIAltFire"}, {"fire.roundsPerMinute", "225"}, {"heatAddWhenFire", "0.33"},
+								{"coolDownPerSec", "0.2"}, {"overheatPenalty", "1.25"}, {"target.targetSystem", "TSWireGuided"}}}};
+		std::string out;
+		for (const auto& [name, settings] : guns) {
+			auto& s = field.templates.find(name)->settings();
+			s["velocity"] = "300";
+			s["ammo.magSize"] = "-1";
+			s["aiTemplate"] = name;
+			for (const auto& [key, value] : settings) {
+				s[key] = value;
+			}
+			for (const std::string& line : {std::string("weaponTemplate.create ") + name, std::string("weaponTemplate.maxRange 100"),
+					 std::string("weaponTemplate.allowedDeviation 16")}) {
+				field.console.execute(line, out);
+			}
+		}
+		for (const char* line : {"aiSettings.setBotSkill 1", "aiSettings.setBehaviourModifier Fire 7.5",
+				 "aiSettings.createBehaviourModifiers UnitWeights", "aiSettings.setBehaviourModifier Idle 1.0",
+				 "aiSettings.setBehaviourModifier Change 1.0", "aiSettings.setBehaviourModifier Fire 1.0",
+				 "aiSettings.setVehicleBehaviour Fixed Fire BBFireInfantery BBPFireInfantery 4 UCUnion UnitWeights",
+				 "aiSettings.setViewDistance 200"}) {
+			field.console.execute(line, out);
+		}
+		field.settings.maxBots = 64;
+		const uint32_t id = field.car("car_c", 3, 0);
+		const int driver = field.soldier("Driver", false, 0, 0);
+		const int gunner = field.soldier("Gunner", true, 0, 1);
+		for (int i = 1; i < count; ++i) {
+			field.world->addPlayer("Filler" + std::to_string(i), 2, true);
+		}
+		field.ticks(90);
+		field.board(driver, 0);
+		field.board(gunner, 1);
+		CHECK(field.info(gunner).vehicle == id && field.info(gunner).seat == 1);
+		const int enemy = field.world->addPlayer("Enemy", 1, false);
+		field.world->spawnSoldier(enemy);
+		const physics::Vec3 at = field.info(gunner).position;
+		field.world->setSoldierPosition(field.info(enemy).soldier, {at.x + 12, 0, at.z + 16});
+		field.world->setHitPoints(field.info(enemy).soldier, 1e9f);
+		const auto seats = field.world->vehicleSeats(id);
+		game::BotManager bots(*field.world, field.settings);
+		const auto& b = game::BotManagerTestAccess::bot(bots, gunner);
+		const auto arm = [&](int i) { return field.world->seatFireArm(id, 1, i); };
+		const auto strengths = [&](float gun, float rockets) {
+			bots.liveSettings().weapons["car_gun"].strength.fill(gun);
+			bots.liveSettings().weapons["car_rockets"].strength.fill(rockets);
+		};
+		const bool built = seats.size() == 2 && static_cast<int>(seats[1].weapons.size()) == index + 1
+			&& seats[1].weapons.back().weapon == "car_rockets" && arm(index);
+		CHECK(built);
+		if (!built) {
+			return;
+		}
+		if (!alone) { // the gun, not guided, stops at 0.8 short of its overheat
+			strengths(10, 0);
+			for (int tick = 0; tick < 30 * 20 && !b.heatStop; ++tick) {
+				field.ticks(1, &bots);
+			}
+			CHECK(b.heatStop && arm(0)->heat() >= 0.75f && arm(0)->heat() < 1);
+		}
+		// The rockets then, with the gun still hot.
+		strengths(0, 10);
+		int chosen = 0;
+		for (; chosen < 90 && b.seatWeapon != index; ++chosen) {
+			field.ticks(1, &bots);
+		}
+		const float gunHeat = alone ? 0 : arm(0)->heat();
+		CHECK(b.seatWeapon == index && (alone || gunHeat > 0.55f));
+		int first = arm(index)->firedThisTick() ? 0 : -1, rockets = first + 1, overheated = -1, down = 0;
+		for (int tick = 1; tick <= 30 * 5 && overheated < 0; ++tick) {
+			field.ticks(1, &bots);
+			down += alone ? b.lastInput.fire : b.lastInput.altFire;
+			rockets += arm(index)->firedThisTick();
+			first = first < 0 && arm(index)->firedThisTick() ? tick : first;
+			overheated = arm(index)->overheated() ? tick : -1;
+		}
+		std::printf("  %d bots%s: gun at %.2f, the first rocket %d ticks after the choice, overheated after %d (%d rockets), the trigger down for %d ticks\n", count, alone ? ", no other gun" : "", gunHeat, first, overheated, rockets, down);
+		CHECK(first >= 0 && first <= 10);
+		CHECK(overheated > 0 && !b.heatStop);
+		CHECK(down <= overheated / 2 + 3); // half the time, whatever the number of bots
+	}
+}
+
 // The same on a seat, by either trigger and without the Enhanced settings: the transports' miniguns and the gunships'
 // cannon spin up. Out of the seat between two turns, the bot holds nothing.
 TEST(Bots_SeatAutomaticHeldOverSkippedTurns)
@@ -9302,6 +9410,331 @@ TEST(Bots_GuidedLauncherFiresItsSecondRocket)
 		std::printf("  %d bots: %d rockets, held %d ticks\n", count, field.fired(bot), longest);
 		CHECK(field.fired(bot) == 2);
 		CHECK(longest == 1);
+	}
+}
+
+// The bots' wired launcher (as_av; eu_av with a batch of 4): one slow rocket short of its target, the reload drops it.
+void wiredLauncher(Field& field, int batch)
+{
+	auto& launcher = field.templates.find("eu_ar_rifle")->settings();
+	launcher["target.targetSystem"] = "TSWireGuided";
+	launcher["target.disableGuidanceOnReload"] = "1";
+	launcher["projectileTemplate"] = "missile";
+	launcher["velocity"] = "6";
+	launcher["fire.batchSize"] = std::to_string(batch);
+	launcher["fire.addFireRate.list"] = "0";
+	launcher["fire.busyUntilButtonRelease"] = "1";
+	launcher["fire.roundsPerMinute"] = "60";
+	launcher["fire.maxProjectilesInWorld"] = "8"; // numbers the rounds
+	launcher["ammo.magSize"] = "1";
+	launcher["ammo.reloadTime"] = "1";
+	auto& missile = field.templates.create("GenericProjectile", "missile")->settings();
+	missile["seek.targetType"] = "TTUnique";
+	missile["seek.trackingDelay"] = "0.01";
+	missile["follow.maxYaw"] = "0.45";
+	missile["follow.maxPitch"] = "0.85";
+	missile["gravityModifier"] = "0";
+	missile["damage"] = "0";
+	missile["timeToLive"] = "CRD_NONE/4/0/0";
+}
+
+game::BotSettings wiredSettings(Console& console)
+{
+	game::BotSettings settings = scriptedSettings(console);
+	std::string out;
+	for (const char* line : {"weaponTemplate.create eu_ar_rifle", "weaponTemplate.minRange 5", "weaponTemplate.maxRange 100",
+			 "weaponTemplate.setStrength Infantry 5"}) {
+		console.execute(line, out);
+	}
+	settings.maxBots = 64;
+	return settings;
+}
+
+const game::Projectile* roundBySerial(const Field& field, uint32_t serial)
+{
+	for (const game::Projectile& p : field.world->projectiles()) {
+		if (p.serial == serial && p.alive) return &p;
+	}
+	return nullptr;
+}
+
+// The guided plan's reload press (0x10079259) waits while the launcher's guided round flies (NOT 0x100da3c0): a wired
+// rocket keeps its guidance to its end, then the bot reloads and fires again. A volley's guided round is its main one:
+// with that gone the other three don't hold the reload.
+TEST(Bots_WiredLauncherReloadsAfterItsRocket)
+{
+	for (const int batch : {1, 4}) {
+		for (const int count : {1, 2, 3, 16}) {
+			Field field;
+			wiredLauncher(field, batch);
+			Console console;
+			game::BotManager bots(*field.world, wiredSettings(console));
+			const int bot = field.soldier(2, true, 0, 0);
+			for (int i = 1; i < count; ++i) {
+				field.world->addPlayer("Filler" + std::to_string(i), 2, true);
+			}
+			game::GameWorld::PlayerInfo info;
+			field.world->playerInfo(field.soldier(1, false, 0, 40), info);
+			field.world->setHitPoints(info.soldier, 1e9f);
+			uint32_t main = 0;
+			int flown = 0, early = 0, lost = 0, left = 0, waited = -1, longest = 0;
+			for (int tick = 0; tick < 30 * 20 && field.fired(bot) < 3; ++tick) {
+				const int before = field.fired(bot);
+				bots.update(1 / 30.0f);
+				field.world->tick(1 / 30.0f);
+				field.world->playerInfo(bot, info);
+				if (field.fired(bot) > before) { // the volley's first round is its main one
+					main = field.world->projectiles().back().serial - static_cast<uint32_t>(batch) + 1;
+					flown = 0;
+					waited = 0;
+				} else if (const game::Projectile* round = main ? roundBySerial(field, main) : nullptr) {
+					early += info.reloading;
+					lost += round->wireLost;
+					if (++flown == 45 && batch > 1) { // the main round hits something first
+						const_cast<game::Projectile*>(round)->alive = false;
+					}
+				} else if (waited >= 0) {
+					left = std::max(left, static_cast<int>(field.world->projectiles().size()));
+					if (info.reloading) {
+						waited = -1;
+					} else {
+						longest = std::max(longest, ++waited);
+					}
+				}
+			}
+			std::printf("  batch %d, %d bots: %d shots, reloading %d and unguided %d ticks under the main round, %d ticks after it (%d others flying)\n", batch,
+				count, field.fired(bot), early, lost, longest, left);
+			CHECK(early == 0);
+			CHECK(lost == 0);
+			CHECK(field.fired(bot) == 3);
+			CHECK(longest < 30);
+			CHECK(left == batch - 1);
+		}
+	}
+}
+
+// The wired rocket turns after a target that runs across, all the way and not only in the first ticks.
+TEST(Bots_WiredRocketFollowsItsTarget)
+{
+	Field field;
+	wiredLauncher(field, 1);
+	Console console;
+	game::BotManager bots(*field.world, wiredSettings(console));
+	field.soldier(2, true, 0, 0);
+	const int enemy = field.soldier(1, false, 0, 40);
+	game::GameWorld::PlayerInfo info;
+	field.world->playerInfo(enemy, info);
+	field.world->setHitPoints(info.soldier, 1e9f);
+	int flown = 0;
+	uint32_t first = 0;
+	float early = 0, late = 0;
+	for (int tick = 0; tick < 600 && flown < 90; ++tick) {
+		if (flown) {
+			field.move(enemy, 0.1f * static_cast<float>(flown), 40); // 3 m/s
+		}
+		bots.update(1 / 30.0f);
+		field.world->tick(1 / 30.0f);
+		if (!first && !field.world->projectiles().empty()) {
+			first = field.world->projectiles().front().serial;
+		}
+		if (const game::Projectile* rocket = first ? roundBySerial(field, first) : nullptr) {
+			(++flown <= 15 ? early : late) = std::atan2(rocket->velocity.x, rocket->velocity.z) * 57.29578f;
+		} else if (first) {
+			break;
+		}
+	}
+	std::printf("  the rocket's course: %.1f degrees after 15 ticks, %.1f after %d\n", early, late, flown);
+	CHECK(flown == 90);
+	CHECK(late - early > 5);
+}
+
+// The target's death in the rocket's flight ends the fire plan: with nobody else to fight the weapon handling
+// (0x10099b70) reloads at once, rocket or not; with another target the next guided plan goes on steering. (1.51 does
+// so when the bot thinks in the frame its plan ends. Else the default Idle plan, 0x1009a65e, runs until the next think
+// and the bot reloads; so it does when a think swaps a running plan, 0x1009982c. Neither is modelled.)
+TEST(Bots_WiredLauncherAfterItsTargetsDeath)
+{
+	for (const bool another : {false, true}) {
+		Field field;
+		wiredLauncher(field, 1);
+		Console console;
+		game::BotManager bots(*field.world, wiredSettings(console));
+		field.templates.create("Kit", "test_wired_kit")->children().push_back({"eu_ar_rifle", {}, {}}); // its primary
+		const int bot = field.world->addPlayer("Bot", 2, true);
+		field.world->setKit(bot, "test_wired_kit", "us_light_soldier");
+		field.world->spawnSoldier(bot);
+		field.move(bot, 0, 0);
+		const int enemy = field.soldier(1, false, 0, 40);
+		if (another) {
+			field.soldier(1, false, 4, 45);
+		}
+		game::GameWorld::PlayerInfo info;
+		for (int tick = 0; tick < 300 && field.world->projectiles().empty(); ++tick) {
+			bots.update(1 / 30.0f);
+			field.world->tick(1 / 30.0f);
+		}
+		CHECK(field.world->projectiles().size() == 1);
+		const int target = game::BotManagerTestAccess::bot(bots, bot).target;
+		CHECK(another || target == enemy);
+		field.world->playerInfo(target, info);
+		field.world->setHitPoints(info.soldier, 0);
+		int reloading = 0, lost = 0;
+		for (int tick = 0; tick < 90 && !field.world->projectiles().empty(); ++tick) {
+			bots.update(1 / 30.0f);
+			field.world->tick(1 / 30.0f);
+			field.world->playerInfo(bot, info);
+			reloading += info.reloading;
+			lost += !field.world->projectiles().empty() && field.world->projectiles().front().wireLost;
+		}
+		std::printf("  %s target: reloading %d ticks, unguided %d ticks\n", another ? "another" : "no other", reloading, lost);
+		CHECK((reloading > 0) == !another);
+		CHECK((lost > 0) == !another);
+	}
+}
+
+// The weapon choice's x10 (0x10075a3e) for a launcher whose round it still guides: empty, it would weigh less than the
+// handgun (5 x 0.33 against 3), and putting it away would let the rocket go.
+TEST(Bots_KeepsTheWiredLauncherUnderItsRocket)
+{
+	Field field;
+	wiredLauncher(field, 1);
+	auto& handgun = field.templates.create("GenericFireArm", "eu_handgun")->settings();
+	handgun["itemIndex"] = "2";
+	handgun["aiTemplate"] = "eu_handgun";
+	handgun["projectileTemplate"] = "bullet";
+	handgun["ammo.magSize"] = "12";
+	auto& items = field.templates.create("Kit", "test_wired_kit")->children();
+	items.push_back({"eu_handgun", {}, {}});
+	items.push_back({"eu_ar_rifle", {}, {}});
+	Console console;
+	game::BotSettings settings = wiredSettings(console);
+	std::string out;
+	for (const char* line : {"weaponTemplate.create eu_handgun", "weaponTemplate.maxRange 100", "weaponTemplate.setStrength Infantry 3"}) {
+		console.execute(line, out);
+	}
+	game::BotManager bots(*field.world, settings);
+	const int bot = field.world->addPlayer("Bot", 2, true);
+	field.world->setKit(bot, "test_wired_kit", "us_light_soldier");
+	field.world->spawnSoldier(bot);
+	field.move(bot, 0, 0);
+	game::GameWorld::PlayerInfo info;
+	field.world->playerInfo(field.soldier(1, false, 0, 40), info);
+	field.world->setHitPoints(info.soldier, 1e9f);
+	int guided = 0, unguided = 0, after = 0;
+	for (int tick = 0; tick < 30 * 10; ++tick) {
+		bots.update(1 / 30.0f);
+		field.world->tick(1 / 30.0f);
+		field.world->playerInfo(bot, info);
+		const auto& rounds = field.world->projectiles();
+		const auto rocket = std::find_if(rounds.begin(), rounds.end(), [](const auto& p) { return p.weaponName == "eu_ar_rifle"; });
+		if (rocket != rounds.end()) {
+			++(rocket->wireLost ? unguided : guided);
+		} else if (guided + unguided) {
+			after += info.inHandSlot == 2;
+		}
+	}
+	std::printf("  the rocket guided %d ticks, unguided %d; the handgun %d ticks after it\n", guided, unguided, after);
+	CHECK(guided > 100);
+	CHECK(unguided == 0);
+	CHECK(after > 0); // nothing guided any more: the handgun weighs more again
+}
+
+// The wait is the guided round's of the weapon in hand (0x100f08f0 -> 0x005e2410): a rocket let go by another weapon
+// or by a ride in a vehicle (0x005e2320) still flies, and the bot back at its empty launcher reloads under it.
+TEST(Bots_WiredLauncherForgetsAReleasedRocket)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	for (const bool rides : {false, true}) {
+		Field field([&](Field& f) {
+			f.files.setRootPath(gameDir);
+			f.files.addSearchPath("mods/bf2142");
+			Console console {&f.files};
+			bindMethod(console, "fileManager.mountArchive", ConsoleAccess::Anyone,
+				[&](std::string archive, std::string mountPoint, bool) { f.files.mountArchive(archive, mountPoint); }, 2);
+			std::string out;
+			console.run("ServerArchives.con", {}, out);
+			f.templates.registerType(7, "PlayerControlObject");
+			f.templates.registerType(8, "EntryPoint");
+			f.templates.registerType(9, "Engine");
+			f.templates.registerType(10, "Spring");
+			f.collisionTemplates.create("as_fav", "Objects/Vehicles/as_fav/");
+			auto* car = f.templates.create("PlayerControlObject", "ride");
+			car->settings()["mass"] = "1800";
+			car->settings()["hasMobilePhysics"] = "1";
+			car->settings()["physicsType"] = "Mesh";
+			car->settings()["collisionMesh"] = "as_fav";
+			car->settings()["seatInformation"] = "ride 0/0.5/0.4 0/0/0";
+			car->children().push_back({"ride_entry", {-1.5f, 0, 0}, {}});
+			car->children().push_back({"ride_engine", {0, -0.44f, 0}, {}});
+			auto* engine = f.templates.create("Engine", "ride_engine");
+			engine->settings()["engineType"] = "194";
+			f.templates.create("Spring", "ride_wheel")->settings()["strength"] = "40";
+			for (float x : {-0.95f, 0.95f}) for (float z : {-1.4f, 1.6f}) engine->children().push_back({"ride_wheel", {x, -0.15f, z}, {}});
+			f.templates.create("EntryPoint", "ride_entry")->settings()["entryRadius"] = "3";
+		});
+		wiredLauncher(field, 1);
+		field.templates.find("missile")->settings()["timeToLive"] = "CRD_NONE/15/0/0";
+		auto& handgun = field.templates.create("GenericFireArm", "eu_handgun")->settings();
+		handgun["itemIndex"] = "2";
+		handgun["projectileTemplate"] = "bullet";
+		handgun["ammo.magSize"] = "12";
+		auto& items = field.templates.create("Kit", "test_wired_kit")->children();
+		items.push_back({"eu_handgun", {}, {}});
+		items.push_back({"eu_ar_rifle", {}, {}});
+		const uint32_t ride = field.objects.create(field.templates.find("ride"), {3, 1.2f, 0}, {30, 0, 0})->id();
+		const int bot = field.world->addPlayer("Bot", 2, true);
+		field.world->setKit(bot, "test_wired_kit", "us_light_soldier");
+		field.world->spawnSoldier(bot);
+		field.move(bot, 0, 0);
+		game::GameWorld::PlayerInfo info;
+		field.world->playerInfo(field.soldier(1, false, 0, 40), info);
+		field.world->setHitPoints(info.soldier, 1e9f);
+		Console console;
+		game::BotManager bots(*field.world, wiredSettings(console));
+		const auto tick = [&](bool thinks) {
+			if (thinks) bots.update(1 / 30.0f);
+			field.world->tick(1 / 30.0f);
+			field.world->playerInfo(bot, info);
+		};
+		for (int i = 0; i < 300 && field.world->projectiles().empty(); ++i) tick(true);
+		CHECK(field.world->projectiles().size() == 1 && bots.behaviour(bot) == "Fire" && info.roundsInMag == 0);
+		if (field.world->projectiles().size() != 1) return;
+		const auto press = [&](const std::function<void(game::SoldierInput&)>& key) { // for a tick, then let go
+			game::SoldierInput input;
+			key(input);
+			field.world->setInput(bot, input);
+			tick(false);
+			field.world->setInput(bot, {});
+			for (int i = 0; i < 15; ++i) tick(false);
+		};
+		press([](auto&) {});
+		CHECK(!field.world->projectiles().front().wireLost);
+		if (rides) {
+			physics::Vec3 entry;
+			CHECK(field.world->entryPoint(ride, entry));
+			field.move(bot, entry.x, entry.z);
+			press([](game::SoldierInput& i) { i.use = true; });
+			CHECK(info.vehicle == ride);
+			press([](game::SoldierInput& i) { i.use = true; });
+			CHECK(info.vehicle == 0);
+		} else {
+			press([](game::SoldierInput& i) { i.selectItem = 2; });
+			CHECK(info.inHandSlot == 2);
+			press([](game::SoldierInput& i) { i.selectItem = 3; });
+		}
+		CHECK(info.inHandSlot == 3 && info.roundsInMag == 0 && !info.reloading);
+		CHECK(field.world->projectiles().front().wireLost);
+		int waited = 0;
+		for (; waited < 60 && !info.reloading; ++waited) {
+			tick(true);
+			CHECK(bots.behaviour(bot) == "Fire");
+		}
+		std::printf("  %s: reloading after %d ticks\n", rides ? "a ride" : "the handgun", waited);
+		CHECK(info.reloading);
+		CHECK(field.world->projectiles().size() == 1); // the old rocket still up
 	}
 }
 
