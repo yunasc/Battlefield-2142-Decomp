@@ -2833,7 +2833,7 @@ TEST(Titan_ParachuteComesDownOnTheDecks)
 // 0x006f68f0 clearing 0x100 takes it out of the ResponsePhysicsManager,
 // slot 0x18), so the collapsing canopy, still there for 0.1 s, can't strike
 // the soldier who just stepped out of it.
-TEST(Titan_LandedParachuteLeavesItsRiderAlone)
+static void landParachuteOnTitan(bool ledge)
 {
 	const char* dir = std::getenv("BF2142_GAME_DIR");
 	if (!dir) return;
@@ -2850,8 +2850,25 @@ TEST(Titan_LandedParachuteLeavesItsRiderAlone)
 		const int id = level.world->addPlayer("Jumper", 2, false);
 		CHECK(level.world->spawnSoldier(id));
 		game::GameWorld::PlayerInfo info;
-		level.world->playerInfo(id, info);
-		level.world->setSoldierPosition(info.soldier, pac.position + frame.transform({0, 45, -40}));
+		CHECK(level.world->playerInfo(id, info));
+		// Moving the soldier preserves his spawn facing. Turn the body (not
+		// just the head) before placing him, since the canopy inherits its yaw.
+		const float yaw = ledge ? -157.891f : 90.0f;
+		game::SoldierInput face;
+		face.throttle = 1;
+		face.turn = std::remainder(yaw - info.yaw, 360.0f);
+		level.world->setInput(id, face);
+		level.run(1 / 30.0f);
+		CHECK(level.world->setSoldierPosition(info.soldier, pac.position + frame.transform({0, 45, -40})));
+		const auto* body = level.world->soldierBody(id);
+		CHECK(body && std::fabs(std::remainder(body->yawDegrees - yaw, 360.0f)) < 0.01f);
+		TelemetryFile file;
+		telemetry::Settings settings;
+		std::string error;
+		CHECK(telemetry::parseCategories("damage", settings, error));
+		telemetry::Recorder damage(settings);
+		CHECK(damage.open(file.path.string(), {}, level.world->ticks()));
+		level.world->setTelemetry(&damage);
 		game::SoldierInput nine;
 		nine.selectItem = 9;
 		uint32_t chute = 0;
@@ -2867,15 +2884,36 @@ TEST(Titan_LandedParachuteLeavesItsRiderAlone)
 				bodyless = level.objects.find(chute) && !level.world->setBodyVelocity(chute, {});
 			}
 		}
+		CHECK(level.world->hitPoints(info.soldier) == 100);
+		const float exitY = info.position.y;
 		level.run(1);
-		level.world->playerInfo(id, info);
+		level.world->setTelemetry(nullptr);
+		CHECK(damage.finish(level.world->ticks(), "time"));
+		CHECK(level.world->playerInfo(id, info));
 		std::fprintf(stderr, "  %s: chute %u, rider out %d at %.1f over the Titan, hit points %.0f, canopy bodyless %d\n", mod, chute, out,
 			frame.untransform(info.position - pac.position).y, info.alive ? level.world->hitPoints(info.soldier) : 0.0f, bodyless);
 		CHECK(chute != 0 && out && info.alive && info.vehicle == 0);
 		CHECK(bodyless);
-		CHECK(level.world->hitPoints(info.soldier) == 100);
+		const auto hits = file.with({"\"e\":\"hit\"", "\"object\":" + std::to_string(info.soldier) + ","});
+		if (ledge) {
+			// The canopy touches a raised part of the hull. The rider steps
+			// off it, then hits the lower deck after the canopy is gone.
+			CHECK(exitY - info.position.y > 2);
+			CHECK(level.world->hitPoints(info.soldier) < 100);
+			CHECK(hits.size() == 1);
+			for (const auto& hit : hits) {
+				CHECK(hit.find("\"cause\":\"collision_object\"") != std::string::npos);
+				CHECK(hit.find("\"source\":" + std::to_string(pac.object) + ",") != std::string::npos);
+			}
+		} else {
+			CHECK(level.world->hitPoints(info.soldier) == 100);
+			CHECK(hits.empty());
+		}
 	}
 }
+
+TEST(Titan_LandedParachuteLeavesItsRiderAlone) { landParachuteOnTitan(false); }
+TEST(Titan_LandedParachuteRiderFallsFromLedge) { landParachuteOnTitan(true); }
 
 // A bot falling (AIDLL 0x10099b70: its node's velocity at most -1 m/s)
 // holds input 22, so the parachute opens as soon as its fire test passes
