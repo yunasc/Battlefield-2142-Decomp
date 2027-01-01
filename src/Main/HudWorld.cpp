@@ -227,7 +227,7 @@ void RemoteHudWorld::fill(const net::RemotePlayer& p, PlayerInfo& out) const
 	out.soldier = objectOf(soldierGhost);
 	if (const net::RemoteObject* seat = seatGhost ? m_world.object(seatGhost) : nullptr) {
 		out.vehicle = objectOf(seat->rootGhost ? seat->rootGhost : seat->ghost);
-		out.seat = seat->part;
+		out.seat = seat->part - m_round.firstSeatPart(out.vehicle);
 		out.driving = seat->part == 0;
 	}
 	const net::RemoteObject* body = m_world.object(soldierGhost);
@@ -462,13 +462,15 @@ float RemoteHudWorld::pilotThrust(uint32_t vehicle) const
 std::vector<int> RemoteHudWorld::vehicleOccupants(uint32_t vehicle) const
 {
 	// The vehicle's ghosts in pre-order (the root's, then its seats'), as
-	// GameWorld::vehicleSeats lists its seats.
+	// GameWorld::vehicleSeats lists its seats (a Titan's root is none).
 	std::vector<int> out;
 	const net::RemoteObject* root = m_world.object(ghostOf(vehicle));
 	if (!root) {
 		return out;
 	}
-	out.push_back(root->occupant);
+	if (m_round.firstSeatPart(vehicle) == 0) {
+		out.push_back(root->occupant);
+	}
 	for (const uint16_t seat : root->seats) {
 		const net::RemoteObject* s = m_world.object(seat);
 		out.push_back(s ? s->occupant : -1);
@@ -982,6 +984,7 @@ bool RemoteHudWorld::followed(int player, PlayerCamera::Remote& me) const
 		me.aimPitch = body->aimPitch;
 	}
 	me.stance = std::clamp(body->pose, 0, 3);
+	me.weapon = m_round.remoteSoldierWeapon(soldier->id()); // on foot or in a seat's hands
 	if (const net::RemoteObject* seat = p->vehicleGhost ? m_world.object(p->vehicleGhost) : nullptr) {
 		const uint16_t rootGhost = seat->rootGhost ? seat->rootGhost : seat->ghost;
 		const world::Object* vehicle = m_round.objects().find(objectOf(rootGhost));
@@ -989,7 +992,7 @@ bool RemoteHudWorld::followed(int player, PlayerCamera::Remote& me) const
 			return false; // (a demo's vehicle the recording never placed)
 		}
 		me.vehicle = vehicle->id();
-		me.seat = seat->part;
+		me.seat = seat->part - m_round.firstSeatPart(me.vehicle);
 		me.feet = {vehicle->position().x, vehicle->position().y, vehicle->position().z};
 		if (const net::RemoteObject* root = m_world.object(rootGhost); root && root->hasVelocity) {
 			me.velocity = {root->velocity.x, root->velocity.y, root->velocity.z};
@@ -1000,7 +1003,6 @@ bool RemoteHudWorld::followed(int player, PlayerCamera::Remote& me) const
 	if (body->hasVelocity) {
 		me.velocity = {body->velocity.x, body->velocity.y, body->velocity.z};
 	}
-	me.weapon = m_round.remoteSoldierWeapon(soldier->id());
 	// The weapon in hand: the kit's firearm in the selected slot (the
 	// soldier's mask 0x2000; itemIndex, 3 the primary), as heldWeapon.
 	if (const world::Object* kit = m_round.objects().find(objectOf(p->kitGhost)); kit && kit->objectTemplate()) {

@@ -456,11 +456,19 @@ returns 0 for a wreck, and the object loses flag `0x100` (slot
 rays. The armour's wreck (`0x00654120`) calls it with 1 at once with
 wreckDelay (`+0x160`) at most 0.01 and no dontUseWreck (`+0x169`), else
 after the delay (event `0x27`, `0x00655320`); `0x00654070` and
-`0x00655630` call it with 0. So a wrecked vehicle meets the rays as its
+`0x00655630` call it with 0. The switch waits for the tick's end: an
+instance asked anything since it was made (`+0x10`, cleared by its first
+query, `0x006e5b26`) only queues with the collision manager (slot `0x30`,
+`0x006da530`), and the node manager's slot `0x20` (`0x006daa00`, after the
+collisions and the blasts' flush: `0x0059104c`, the server's `0x004afc2d`)
+applies the queue (slot `0x34`, `0x006d9e80` -> `0x006e5e90`). So the tick
+that kills a vehicle still meets it whole, and its springs take that
+tick's push in the next. From then on a wrecked vehicle meets the rays as its
 geometry 0's wreck shape alone (its parts have one sub-geometry), and a
 shield cell without a wreck sub-geometry leaves them.
-`GameWorld::wreckCollision` (from `destroyVehicle`, or
-`stepVehicleDamage` after a wreckDelay). Every other LOD query of the
+`GameWorld::wreckCollision` (from `stepVehicleDamage`, after the tick's
+collisions; the wheels' a spring step later, `stepBody`, as that step
+probes the ground itself). Every other LOD query of the
 instance goes through the same sub-geometry (slots 10–28): the ground
 pass reads the vehicle LOD's points through it each tick (`0x006b9260`,
 slot `0x3c(1)`), the mesh physics its faces, box and radius (slots
@@ -598,7 +606,11 @@ plus `friLatBrakeMod` at `0x79c`; defaults in `0x006291d0`). Per tick:
   parent back by `disp * strength * Physics.gravity * -0.101833 + speed *
   damping` (slot `0xa4`). The wheel is then put back at rest. Its first
   step that finds the wheel moving (`+0x284`, set by `0x006caae0`) takes
-  the speed as 0.
+  the speed as 0. It asks for no contact, and a wreck leaves the node's
+  displacement (`+0x26c`) and first step as they are (nothing in
+  `0x00654120`, `0x00651c60` or `0x006539f0` writes them): a wheel whose
+  wreck state has no shape springs back in one step, damped.
+  `Vehicle::setWheelCollisionState`.
 - Wheel (`0x006b7910`), for a wheel in contact: it takes the contact's
   velocity along the ground. The engine's torque (slot `0x1a4`,
   `0x0064f2a0`: the torque curve at the rpm × `torque * throttle *
@@ -818,7 +830,11 @@ Suez_Canal's bridges without sleeping (`GameWorld::feetOnObjects`,
 hull's ground points: the legs' segment from stepHeight above the foot
 (length under the legs' object) to the heightmap, the body pushed up and
 the approach taken out, then the drive: the velocity along the ground to
-the desired by at most 1 m/s a tick, ω × 0.75. The MechLegs node's leg
+the desired by at most 1 m/s a tick, ω × 0.75. The death's event 0x18
+(`0x006542f9`, down the tree) switches that response off (`0x00650810`,
+slot `0x14(0)`: the ground, object, solve and drive passes ask its
+`+0x14` first), so a walker's wreck falls off its legs and lies on its
+hull (`GameWorld::walker`, `Vehicles_WalkerWreckDropsOffItsLegs`). The MechLegs node's leg
 probes (slots 118–123) are dead code in BF2142, so spacing, footWidth,
 footLength, testCount and legEnableMask do nothing. The object's update
 runs while its node sleeps and wakes the node (slot 0x160) in any state
@@ -1413,8 +1429,15 @@ rotation in the vehicle's frame, with its skeleton a metre below that
 point. The engine keeps a soldier's object at its physics origin, a metre
 above the skeleton's root (at death `0x005f0a00` poses the skeleton at
 0/−1/0 from the object). A seat without a seat animation system (closed
-cockpits) keeps its soldier hidden, and a seated soldier's handheld weapon
-is put away. Rewritten in `GameWorld::poseSeated`.
+cockpits) keeps its soldier hidden. Entering puts the handheld weapon away
+only for a seat with a camera of its own (`0x0058cf00` counts the seat's
+cameras and sets `+0x3ea` by it, which `0x005878b0` reads; a change of seats
+is an exit and an entry, `0x004bda00`). Without one (the air transports'
+passengers, the FAVs' open positions, the parachute) it stays in hand, with no
+search for the seat's grips, and its animationSystem3P goes over the seat's
+(`0x005ef250`; `0x008b99a0` hands it the seat's pose and turn): those seats'
+clips pose the legs alone. Rewritten in `GameWorld::poseSeated`
+(`SeatLayout::weaponInHand`).
 
 Rewritten in `GameWorld` (`vehicleLayout`, `seatPlayer`, `stepGunner`). Child
 placements turn their offsets by their parents' rotations, as the wheels'
@@ -2412,11 +2435,14 @@ server sends the seated `+0x25c` / `+0x278` (PlayerInfo `seatBodyYaw`,
 `seatTwist`; no catch-up) in both, and its client poses the other
 players' seated soldiers by the seat's animation system
 (`GameWorld::animateRemoteSeated`, main.cpp's ghost loop: the seat
-ghost's part is the seat, its occupant state's yaw the body's turn, else
+ghost's part is the seat (a Titan's is one less), its occupant state's yaw the body's turn, else
 the soldier's own): Ry(+0x25c) × the seat's turn on the vehicle object's,
 at the ghost's place (the server's, which carries the seat's mount), the
 LookAroundTrigger at +0x25c / 360, hidden in a seat without
-seatAnimationSystem, the weapon put away. Not on the client: a mount's
+seatAnimationSystem, the weapon in hand or put away as on the server
+(`SeatLayout::weaponInHand`: the seat networkable `0x00605650` writes the
+occupant's soldier state under the same condition, "handweapon active"). Not
+on the client: a mount's
 turret turn in the rotation and the hands' IK on the grips: neither is in
 the soldier's state, and the exe's client needs neither there: the
 turrets are the vehicle ghost's RotationalBundle networkables (read
@@ -6216,7 +6242,13 @@ A ghost covers a subtree of objects (`0x0067c690`, cached per template):
   there, `0x0042b800`) or what makes no object anywhere (Sound's create
   slot `0x007ff0f0`, the particle systems). A vehicle is its driver's ghost
   and one per other seat (as_fav: the driver, AS_FAV_SecondPosition and
-  as_fav_openPosition).
+  as_fav_openPosition). A Titan's root is a PlayerControlObject nobody
+  sits in, so its seat N has ghost N + 1: EnterVehicle (`0x0050b820`, from
+  `0x004b1326`), the player's control record (`0x0057e8c0`), the ghost's
+  priority (`0x0057d560`) and the seat's state (`0x00605650`) all name the
+  control object's own. `GameWorld::firstSeatPart` is that difference
+  (`Titan_SeatsAmongTheVehiclesGhosts`,
+  `Titan_JoinedClientSeesPeopleInTheirOwnSeats`).
 - A ghost's objects are its root's subtree without other
   PlayerControlObjects' subtrees, in pre-order (`0x0067a5e0`), those with a
   networkable.
@@ -7049,7 +7081,10 @@ server is `src/Net/GameServer` (the protocol) and `src/Main/HostedGame`
   level (2) as soon as the client has joined; on its LoadComplete (6/2,
   `0x004a7c00`) the players (CreatePlayer, its own without the remote bit),
   every replicated object (CreateObject, one ghost per PlayerControlObject
-  of its tree), the soldiers held (HandlePickup), DatabaseComplete (6/4)
+  of its tree), the soldiers held (HandlePickup) and the
+  seats (EnterVehicle with the bit 0, `0x0057e3eb`;
+  `NetHost_LateJoinerKnowsWhoSits`, `Titan_LateJoinerKnowsTheGunners`),
+  DatabaseComplete (6/4)
   and the networkable checksum (6/5); on the echo of 6/4 (`0x004af710`)
   StartSimulation (6/3) and the game state (0/1), then BeginRound.
 - **A packet per client at its connection's rate** (see [ghost priorities
@@ -7376,7 +7411,7 @@ and map list (`DAT_00a21940`, `MapList.cpp`) outlive the levels:
   `manDownTime`, `roundsPerMap`, `endDelay` (seconds from a round's end
   to the next map; ServerSettingsDesc.csv: "between when a round ends and
   a new round begins"), `adminScript`, `botSkill`, and the Python keys
-  below. The friendly-fire percentages, `startDelay`,
+  below, the friendly-fire percentages (Server rules, below). `startDelay`,
   `notEnoughPlayersRestartDelay`, `endOfRoundDelay`, the demo and sponsor
   settings, PunkBuster and `internet` are kept but not acted on.
 - **`GameServerSettings.*`** (45, `0x0041655b..0x00419112`), the menu's
@@ -7518,7 +7553,23 @@ seconds over all its maps.
   is × the percentage / 100: sv.soldierFriendlyFire /
   soldierSplashFriendlyFire for soldiers, vehicleFriendlyFire /
   vehicleSplashFriendlyFire for anything else (setters 0..100, under 1 as
-  0). `GameWorld::setFriendlyFire`. The victim's factor f applies to
+  0). A blast takes both, one after the other: the splash one as
+  `0x005a8900` queues it (`0x005a8a48`), a direct hit's as `0x004c0e40`
+  deals it (`0x004c1217`; the only two callers), so 25 and 25 leave 6.25 %.
+  What is under 0.1 between the two is dropped (`0x004c0e79`).
+  `GameWorld::setFriendlyFire`. A round started without `--host` (the
+  menu, `+level`) takes them and friendlyFireWithMines in the original's
+  order (`host::loadLocalFriendlyFire`): the settings file (`0x00409950`;
+  the menu's page object starts from the mod's, `0x00499430`), the open
+  profile's ServerSettings.con (`0x0048f490` runs it at `0x0048f823`, not
+  Default's), then the menu's own setFriendlyFire (SwiffPlayer
+  `0x10054a40`: all four at 100 or 0; the singleplayer page's start always
+  calls it with true, the create page only when its box is clicked, the
+  command line's start never), and last the rewrite's `+sv.*`. The rewrite
+  writes no profile ServerSettings.con, so a page's choice lasts until the
+  game quits or a profile is opened. After a menu start the original's
+  friendlyFireWithMines is a byte nothing fills (page `+0x1f4`, `0x00499150`
+  copies it); here it stays the file's, 1 by default. The victim's factor f applies to
   all damage, friendly or not: its PlayerControlObject's slot 0xec
   (`0x005c6af0`) counts per ability type n the crew aboard whose kit lists
   the vehicle (kit template `+0x308`, entering `0x0058cf00` and leaving
@@ -10153,7 +10204,7 @@ Rewritten in `GameWorld::explode`, `blastShare` and `empBlast`;
   blast reaches it, or one from a point min(0.02 × radius, 0.5) m beside the
   blast (below, left, right, then above; each point used only when the
   blast sees it). A directional charge reaches only soldiers inside
-  `explosionConeAngle` (`0x005a6370`). A bone out of sight counts half
+  `explosionConeAngle` (`0x005a6370`, see **Mines**). A bone out of sight counts half
   when the object the last blocked ray met (`0x006f2d20`'s out, kept
   across the rays and bones; it or the first parent with armour, `+0x48`)
   is destroyed by what the blasts have dealt it so far: `0x005a8900`
@@ -10657,8 +10708,14 @@ HUD's object markers (`Bf2ObjectMarkerNode`) show the state.
 - **Mines:** a mine fires when someone faster than
   `triggerVictimMinSpeed` (3.6 m/s: walking past is safe) comes within its
   `triggerRadius`, inside `triggerAngle` of its facing (the radius
-  trigger's test `0x005e8aa0`). Its blast reaches only
-  `explosionConeAngle` of that facing. Who sets it off is its
+  trigger's test `0x005e8aa0`). Its blast takes only the soldiers within
+  `explosionConeAngle` of that facing (`0x005a6370`, called for them alone:
+  `0x005a9567`, and by the EMP's blast `0x005a826e`): in the mine's frame,
+  tilted with the face it sticks to, the soldier's origin a metre over his
+  feet must be ahead (z >= 0) and no farther than tan(angle) × z off the
+  axis across and up, less half his box's width and height (0.8 × 1.8 m), the
+  edge included (`game::blastConeReaches`). Vehicles, props and armoured
+  rounds take it all round. Who sets it off is its
   `detonation.triggerType` (`+0x64`, RadiusTriggerType): MTYNone (the
   default) nobody, MTYPersonnel soldiers, MTYVehicle anything but soldiers
   (the EMP and motion mines; a vehicle within the radius of its bounds),
@@ -10671,9 +10728,11 @@ HUD's object markers (`Bf2ObjectMarkerNode`) show the state.
   its driver; a mine whose owner has gone spares nobody. The trigger runs
   every `weapon-detonationTriggerFreq` (0.25 s, `0x008e7260`) of the
   detonation component's update (`0x005e9f60`), in flight too: everyone
-  with a control object within `triggerRadius` (a sphere query) is
-  tested, and the test's shape (`game::radiusTriggerShape`) depends on
-  `triggerAngle` (`+0x78`, 0 by default):
+  with a mobile control object within `triggerRadius` (a sphere query,
+  `0x005ea14e`, asking for flag 8: soldiers and `hasMobilePhysics`, so no
+  static gun or bipod) is tested, and the test's shape
+  (`game::radiusTriggerShape`) depends on `triggerAngle` (`+0x78`, 0 by
+  default):
   - 0 or less (the EMP and motion mines): soldiers pass as they are; any
     other object passes when the point `min(distance, triggerRadius)`
     from the mine towards its origin lies in its box (slot `0x9c`, in
@@ -10684,9 +10743,11 @@ HUD's object markers (`Bf2ObjectMarkerNode`) show the state.
     rewrite counts its wheels' ground contact as contacts.
   - above 0 (the anti-personnel mine's 30, the static AA flak's 360): in
     the mine's frame the object's origin must be ahead and within tan(angle)
-    × z of the axis across and up, less half its box's width and height:
-    a pyramid. At 360 that leaves a line ahead as wide as the box, the
-    flak's proximity fuse along its flight.
+    × z of the axis across and up, less half its box's width and height,
+    the edge included (`0x005e8cea`, `0x005e8d2d`; the blast cone's rule,
+    `game::blastConeReaches`): a pyramid. A soldier's origin is a metre over
+    his feet and his box the same in any pose. At 360 that leaves a line
+    ahead as wide as the box, the flak's proximity fuse along its flight.
   - then nothing in the way to the origin (`0x006f2530`; a soldier tried
     again to his body, bone 2), and a speed (the whole velocity) of at
     least `triggerVictimMinSpeed`.
@@ -10791,9 +10852,10 @@ Vehicles take damage through their armour settings:
   gravity's 14.73). A blast's hits are dealt together and the blasts of what
   they wreck after them (`0x005a8d00`: in the next flush; here in the same
   tick). `GameWorld::destroyVehicle`, `GameWorld::damage`. Not done: a
-  commander's asset and a prop keep the shooter's own friendly fire, a
   soldier's own last shooter isn't kept, and the weapon named is the round's
-  (1.51 takes the one the victim's armour remembers, `0x004c1096`).
+  (1.51 takes the one the victim's armour remembers, `0x004c1096`). A
+  commander's asset and a prop send theirs the same way: the asset by its
+  team, the prop, no control object, by none.
 - **Water:** the signed `armor.waterLevel` and `armor.deepWaterLevel` are
   added to the vehicle's position (`0x006527a3`): it is in water when
   `position.y + waterLevel` is under the water's height. The shipped -0.3
@@ -10903,9 +10965,14 @@ keep their own one-per-owner paths).
   wait (`+0x60`; `0x005f1650`: round(30 × max(0, sample)) ticks, its seed
   the owner's `+0x214` or the time + 0xcfb) and fire nothing; the update
   (`0x005f18b0`) lets the round go once past; a release (`0x005f1630`)
-  drops it. MultiFireComp's slot 36 (`0x005d6e10`) never starts it.
+  drops it. A press while a round's interval runs, the tick it ends
+  included, is refused (busy, `0x005d3c40`) and the held trigger fires on
+  without one (`Host_RemoteSeatGunsPressedAgainInTheInterval`).
+  MultiFireComp's slot 36 (`0x005d6e10`) never starts it.
   EU_AAcannon_Firearm_Barrel 0.6, the AT miniguns 0.5, US_AG_Cannon_fireArm
-  0.227 (the heavy mech's minigun's 0.5 is a MultiFireComp's). `FireArm::fire`.
+  0.227 (the heavy mech's minigun's 0.5 is a MultiFireComp's). `FireArm::fire`; a
+  joined client's copy of another's seat gun gets the press itself and waits
+  as long (`client::RemoteSeatGuns`, `Host_RemoteSeatGunsWaitForTheStartDelay`).
 - `fire.maximumVehicleTiltForFire` (`+0x7c`): every fire component's press
   (base `0x005f1370` through slot 74, Multi `0x005d5d50`, LP `0x005e3d20`,
   Thrown `0x005e4d80`) asks `0x005f1780`: 0 passes, else acos(the root
@@ -11411,18 +11478,41 @@ The drones' guns are run by auto controllers (`AI/AutoControllers.ai`):
       `0x00512ee0` on a client). The rewrite doesn't send the bit or show
       the icon yet.
 - **On joined clients:** the server's input filter (`0x005ca2e0`) sends
-  AutoControllerFire (`0x3b`; `0x00512c00`) as the gun's triggers change,
-  not each tick (the manager's slot `0x30`, `0x1004d410`, keeps the last
-  ones). The client's handler (`0x00512ee0` → `0x005b84e0`) gives its own
-  copy of the gun the press or the release (events 7, 9), which fires and
-  sounds as any gun's; on the server itself the event only posts the HUD
-  messages, so nothing sounds twice. Here: `GameWorld::autoFires`,
+  AutoControllerFire (`0x3b`; `0x00512c00`) as the gun's state changes, not
+  each tick (the manager's slot `0x30`, `0x1004d410`, keeps the last one,
+  by control object): for every control object whose template names an auto
+  controller (slot `0x110`), with that object's own ghost, whether its
+  PIFire gun's fire component is at work (`0x005c1b60`: slot `0xd8`, 0
+  idle, 1 the spin-up, 3 the launch delay, 4 a round's interval), whether
+  PIAltFire is down and whether the gun reloads (`0x005c1b40` ->
+  `0x005d7650`). The state goes back to 0 a round's interval after the last
+  round: the component's update (`0x005d4800`, `0x005d5d20`) flags the next
+  round of a burst or a held automatic as it drops it, and the weapon's
+  (`0x005c58a0`) fires that in the same tick, so a burst is one press and
+  one release. The auto controller's player isn't sent to clients
+  (`0x004a6040`, `0x004b0b90` with its last argument 1), so the event is all
+  they have of it. The client's handler (`0x00512ee0` → `0x005b84e0`) gives
+  its own copy of the gun the press or the release (events 7, 9), which
+  fires and sounds as any gun's, its rounds its own where the projectile has
+  no networkable (`0x005f2bb0`); on the server itself the event only posts
+  the HUD messages, so nothing sounds twice. Here: `GameWorld::autoFires`,
   `HostedGame::sendAutoFires`, `net::AutoFireInfo`,
-  `GameWorld::remoteAutoFire` (`Drones_JoinedClientHearsTheSentry`,
-  `Drones_JoinedClientHearsTheReconPulses`). The client's copy makes the
-  sound and the muzzle flash, no rounds or tracers; a client that joins in
-  mid-burst hears the next one. The silos' and the vehicles' auto
-  controllers aren't sent yet.
+  `client::takeAutoFires`, `GameWorld::remoteAutoFire`
+  (`Drones_JoinedClientHearsTheSentry`,
+  `Drones_JoinedClientHearsTheReconPulses`,
+  `Drones_JoinedGunSoundFollowsItsDrone`,
+  `Titan_JoinedClientFiresTheHubGuns`,
+  `Host_AutoControlledSeatFiresOncePerPress`). A hub's gun is
+  `client::RemoteSeatGuns`' to fire, with its visual rounds; a drone's or
+  sentry's copy makes the sound and the muzzle flash alone. The drones'
+  state sent is the trigger's, which ends up to a round's interval sooner
+  than 1.51's. A client that joins in mid-burst hears the next one. The
+  reload and the minimap icon's bit (sendFireWarning) go as 0 and aren't
+  read. 1.51 sends the event for a person in such a seat too; the rewrite
+  leaves it to the person's own fire state and skips it where a server
+  sends both. A silo's launch goes the same way, with the silo's ghost
+  (below). No shipped vehicle's seat names an auto controller: the lines are
+  commented out (Project Remaster's too).
 
 Under EMP above level 1 the sentry drone's auto controller (UAVDrone) has
 every input cut by the PlayerControlObject's filter (`0x005ca2e0`), the
@@ -14563,7 +14653,14 @@ an empty magazine reloads in `ammo.reloadTime` (120 s). A loaded silo
 with a target triggers without that reload. Its base slews towards the
 enemy Titan using the authored yaw axis and the barrel auto-rotates to its
 upright limit. After `fire.fireLaunchDelay` (1 s), the missile leaves the
-posed muzzle at the firearm's velocity (4 m/s). The missile (msilo_missile): from
+posed muzzle at the firearm's velocity (4 m/s). The firearm's children get
+event 0 at the press (`0x005d4d80`) and with the round (`0x005f31d0`): the
+vent's smoke and sound (e_muzz_mSilo_vent2; the v2 silo's own Fire3P is
+empty). The silo runs its copy of the gun for them (`remoteAutoFire`,
+`stepRemoteAutoGuns`), as a joined client does on the server's AutoControllerFire
+(`Titan_JoinedClientSeesTheSiloLaunch`); the missile (networkableInfo) is the
+server's ghost. A joined client keeps no silo state of its own
+(`missileSilos()` is empty there): no reload clock or countdown voices. The missile (msilo_missile): from
 `startDelay` (2.5 s) its `acceleration` (10) pushes it to `maxSpeed` (80);
 from seek.trackingDelay (3 s) it turns towards the locked Titan's middle
 (FixedTargetComp TTBeacon; DefaultFollowComp's follow.maxYaw 4 degrees a

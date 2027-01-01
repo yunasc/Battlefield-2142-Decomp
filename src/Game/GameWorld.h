@@ -350,14 +350,16 @@ public:
 	// or the soldier's: `bodyYaw` the body's turn from the seat, which
 	// 0x00587a30 turns the body by, Ry(+0x25c) x the seat, and the
 	// LookAroundTrigger takes / 360). Hidden in a seat without a
-	// seatAnimationSystem, its weapon put away. The place is the ghost's
+	// seatAnimationSystem; `weapon` (the template he holds, "" none) in his
+	// hands in a seat without a camera (SeatLayout::weaponInHand), else put
+	// away. The place is the ghost's
 	// (the server's, which carries the seat's mount); the turn is the
 	// vehicle object's with the seat's own (a mount's turret turn and the
 	// hands' IK aren't networked to the client: not applied).
 	// `ducking`: the seat's (its ghost's bit 8, or the root's 0x100000),
 	// which lets the hands' grips go (0x005c7cf0 -> the soldier's +0x2ea).
 	void animateRemoteSeated(uint32_t object, uint32_t vehicle, int seat, float bodyYaw, float seconds,
-		bool ducking = false);
+		bool ducking = false, const std::string& weapon = {});
 	// A joined client's vehicle ghost with a bundleAnimationSystem (the
 	// mechs): the exe's client runs every object's skeleton helper in its
 	// own update (the object base's 0x0063d5b0 -> 0x0063d2f0, then
@@ -548,12 +550,21 @@ public:
 	// Whether an auto controller holds that gun's trigger: its fire sound
 	// loops till it is let go (0x005c1010 -> 0x005db6c0).
 	bool autoTriggerHeld(uint32_t object, int gun, bool altFire) const;
-	// The drones and deployed sentries whose trigger is down, by object:
-	// PIFire 1, PIAltFire 2 (net::AutoFireInfo, a host's to its clients).
-	std::map<uint32_t, int> autoFires() const;
+	// The auto controllers' guns that fire, by object and seat (-1 the object
+	// itself: the drones, deployed sentries and silos; else a vehicle's, the
+	// Titans' hubs): PIFire 1, PIAltFire 2 (net::AutoFireInfo, a host's to its clients).
+	std::map<std::pair<uint32_t, int>, int> autoFires() const;
 	// A joined client's: the server's press or release, for its own copy of
-	// that object's gun, which sounds and flashes here (no rounds).
-	void remoteAutoFire(uint32_t object, bool fire, bool altFire);
+	// that gun. The object's own sounds and flashes here (no rounds); a
+	// seat's is fired by client::RemoteSeatGuns.
+	void remoteAutoFire(uint32_t object, bool fire, bool altFire, int seat = -1);
+	struct RemoteAutoSeat {
+		uint32_t vehicle = 0;
+		int seat = 0;
+		bool held = false;
+		int presses = 0;
+	};
+	const std::vector<RemoteAutoSeat>& remoteAutoSeats() const { return m_remoteAutoSeats; }
 	std::vector<WeaponSoundEvent> takeWeaponSounds() { return std::exchange(m_weaponSounds, {}); }
 
 	RoundState state() const { return m_state; }
@@ -833,9 +844,13 @@ public:
 	// update 0x00590e10 hands it to the control object, 0x004cc7a0): its
 	// Fire sound (DefaultSoundComp, 3P) and the fire's event 0 to the gun's
 	// children (FireComp 0x005f31d0's third-person list +0x144).
-	void remoteGunFired(uint32_t vehicle, const std::string& weapon, int player, const physics::Vec3& at, int seat)
+	void remoteGunFired(uint32_t vehicle, const std::string& weapon, int player, const physics::Vec3& at, int seat, int fireMode)
 	{
 		m_weaponSounds.push_back({WeaponSoundEvent::Fire, player, vehicle, weapon, at});
+		if (player < 0) { // an auto controller's, told apart as the host's (weaponSound)
+			m_weaponSounds.back().gun = seat;
+			m_weaponSounds.back().fireMode = fireMode;
+		}
 		if (m_weaponSounds.size() > 256) {
 			m_weaponSounds.erase(m_weaponSounds.begin(), m_weaponSounds.end() - 256);
 		}
@@ -1444,7 +1459,8 @@ public:
 	// vehicleFriendlyFire, soldierSplashFriendlyFire,
 	// vehicleSplashFriendlyFire: settings +0x128..+0x134, 0..100): damage
 	// from a teammate x the percentage / 100 (0x005b7290), soldiers' by the
-	// soldier ones, everything else's by the vehicle ones.
+	// soldier ones, everything else's by the vehicle ones; a blast's by the
+	// splash one and then by the other too.
 	struct FriendlyFire {
 		float soldier = 100, vehicle = 100, soldierSplash = 100, vehicleSplash = 100;
 	};
@@ -1878,6 +1894,12 @@ public:
 		// of its own (a Titan's pod array, titan_pod_launcher_podCamera) aims and
 		// fires its launcher either way.
 		bool kitWeapon() const { return podLauncher && group == 0 && cameras.empty(); }
+		// A soldier entering puts his weapon away only for a seat with a
+		// camera of its own (0x0058cf00 counts the seat's cameras); without
+		// one he keeps it in hand, drawn, its animationSystem3P over the
+		// seat's (0x005ef250), and the seat's networkable sends his own state
+		// ("soldier sitting in vehicle (handweapon active)", 0x00605650).
+		bool weaponInHand() const { return cameras.empty(); }
 		// specialToggleWeaponInput (PCO template +0x46c, 0x40 none; 0x005c7f80):
 		// a press of that input moves the PIFire group on as PIToggleWeapon
 		// does, and while it is held that input fires nothing (0x005c69a0 in
@@ -2064,6 +2086,10 @@ public:
 	static SeatKey seatKey(const SeatKeyInput& in);
 	// A vehicle's seats (for checks and the HUD) and who sits in them.
 	std::vector<SeatLayout> vehicleSeats(uint32_t object);
+	// The part its seat 0 is among the vehicle's ghosts, which count every
+	// PlayerControlObject of the tree from the root (0x0067a270): 1 for a
+	// Titan, whose root is no seat, else 0.
+	int firstSeatPart(uint32_t object);
 	// A pod-launcher seat whose fire is the soldier's own weapon's: only
 	// under enhanced.passengerWeapons (setPassengerWeapons).
 	bool passengerWeapon(const SeatLayout& seat) const
@@ -4047,8 +4073,6 @@ private:
 		std::unique_ptr<Vehicle> vehicle;
 	};
 	std::vector<Spinner> m_spinners;
-	// Meshes a wreck replaced during the collision pass, kept until it ends (wreckCollision).
-	std::vector<std::shared_ptr<physics::CollisionWorld>> m_retiredMeshes;
 	physics::CollisionWorld m_collision; // static objects, soldier LOD
 	physics::CollisionWorld m_projectileCollision; // static objects, projectile LOD
 	// The static objects' projectile-LOD radius (the largest part's), for
@@ -4542,6 +4566,8 @@ private:
 	anim::AnimationSystems* m_animationSystems = nullptr;
 	AnimationLoader m_loadAnimationSystem;
 	void stepAnimation(Player& player, float seconds);
+	void weaponAnimationInput(Player& player, anim::AnimationInput& input);
+	void stepWeaponAnimation(Player& player, const anim::AnimationInput& input, float seconds);
 	// `thrown`: a body thrown out of its seat, pushed along its forward by
 	// rd_dieInVehicleForce (0x005f0f50 with +0x2eb) instead of a blast's push.
 	bool startRagDoll(Player& victim, bool thrown = false);
@@ -4570,7 +4596,7 @@ private:
 	std::optional<PlayerInfo> m_joinedLocal; // setJoinedLocal
 	float m_cameraShake = 0;
 	uint32_t m_blastSelf = 0; // the object whose own blast explode() runs (its rays pass it)
-	int m_wreckTeam = -1; // the team of the wreck whose own blast explode() runs (0 none), -1 for any other blast
+	int m_wreckTeam = -1; // the team of the wreck (a commander's asset and a prop too) whose own blast explode() runs (0 none), -1 for any other blast
 	struct WreckBlast {
 		physics::Vec3 at;
 		ProjectileSettings settings;
@@ -4628,7 +4654,8 @@ private:
 	// `hitObject`: what the round hit (0x005e9300's param_2; the camera
 	// shake's own-object test).
 	// `wreckTeam`: a vehicle's wreck's own blast, and that wreck's team (0 none).
-	void explode(const physics::Vec3& at, const ProjectileSettings& settings, int attacker, float facing = 0,
+	// `charge`: the round going off, whose frame a directional charge's cone is in.
+	void explode(const physics::Vec3& at, const ProjectileSettings& settings, int attacker, const Projectile* charge = nullptr,
 		uint32_t exclude = 0, uint32_t hitObject = 0, const physics::Vec3* up = nullptr, int wreckTeam = -1);
 	// Damage to an armoured round (ProjectileSettings::hitPoints): `amount`
 	// times the cell of `material` against its armour, 0.1 or less dropped
@@ -5035,8 +5062,10 @@ private:
 	// The deployed sentry guns (a deployable with the SentryGun auto
 	// controller), by their deployed object.
 	std::vector<Drone> m_sentryGuns;
-	// A joined client's, while the server holds their triggers (remoteAutoFire).
+	// A joined client's, while the server holds their triggers (remoteAutoFire),
+	// and the silos' on the server (stepSilos).
 	std::vector<Drone> m_remoteAutoGuns;
+	std::vector<RemoteAutoSeat> m_remoteAutoSeats;
 	// A vehicle seat whose PlayerControlObject names an auto controller (the
 	// spawn's 0x004a98c0 hands the root's seats to the manager, AIDLL
 	// 0x1004dba0): an AIDLL bot with its own AI player sits in it
@@ -5247,6 +5276,8 @@ private:
 	RemoteSoldier* startRemoteSoldier(uint32_t object);
 	bool remoteSeatSystem(RemoteSoldier& remote, const std::string& path);
 	void leaveRemoteSeat(RemoteSoldier& remote, world::Object& soldier);
+	void holdRemoteWeapon(RemoteSoldier& remote, const world::Object& soldier, const std::string& name);
+	void placeRemoteWeapon(const RemoteSoldier& remote, const world::Object& soldier);
 	// A remote soldier's round: the projectiles (fire.batchSize) its firearm
 	// makes on a client (ones without a networkable), from the muzzle along
 	// the aim. `deviation` strays the main one, subProjectileDev the rest, as
@@ -5808,6 +5839,8 @@ private:
 		float reloadTime = 120;   // ammo.reloadTime
 		float launchDelay = 1;    // fire.fireLaunchDelay
 		float launchIn = -1;      // a launch pending (seconds)
+		float fireTime = 1;       // the fire component's at work for a launch: the delay and a round's interval
+		float firing = 0;         // what is left of it
 		float captureDelay = 0;
 		float velocity = 4;
 		RotationAxis yawAxis, pitchAxis;

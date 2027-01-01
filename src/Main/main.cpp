@@ -3192,7 +3192,8 @@ struct Session {
 	// (ServerAdmin.h, AdminScript.h); the installed maps the map list names.
 	std::unique_ptr<host::ServerAdmin> admin;
 	// A local round's sv.* (retail's singleplayer is a local gameServer):
-	// sv.demoQuality and sv.autoRecord for its demo recorder.
+	// sv.demoQuality and sv.autoRecord for its demo recorder, and its
+	// friendly fire (loadLocalFriendlyFire).
 	net::ServerSettings localSettings;
 #if BF2142_HAS_PYTHON
 	host::AdminScript adminScript;
@@ -3240,6 +3241,9 @@ int runMovieCommand(const Options& options);
 int runOpenSpyEmulator(const Options& options);
 // --host: the server's settings and map list, and its playlist from them.
 bool setupServer(Options& options, Session& session);
+// Without --host: the friendly fire of the game about to start, from the
+// settings file, the open profile and the menu's page (ServerAdmin.h).
+void loadLocalFriendlyFire(const Options& options, Session& session);
 // A map list entry as a level to load: the level folder's own name and a
 // size its mode has (none for a level that isn't installed).
 std::optional<dice::hfe::menu::MenuMap> serverMap(const Session& session, const net::MapListEntry& entry);
@@ -3846,6 +3850,17 @@ std::optional<dice::hfe::menu::MenuMap> serverMap(const Session& session, const 
 	return found;
 }
 
+void loadLocalFriendlyFire(const Options& options, Session& session)
+{
+	// 0x0048f490 runs a named profile's file, not Default's (sv.save's own).
+	std::string profileFile;
+	if (const std::string& dir = session.settings.directory(); !dir.empty() && session.settings.profile() != "Default") {
+		profileFile = dir + "/" + session.settings.profile() + "/ServerSettings.con";
+	}
+	host::loadLocalFriendlyFire(session.localSettings, options.configFile, options.gameDir + "/" + options.modPath, options.overlayPath,
+		profileFile, session.startedGame ? session.startedGame->friendlyFire : std::nullopt);
+}
+
 bool setupServer(Options& options, Session& session)
 {
 	// The files (0x00409950): +config / +mapList, else the mod's
@@ -4236,10 +4251,13 @@ int runGame(Options& options, Session& session)
 	} else {
 		host::registerServerSettingsConsole(console, session.localSettings);
 	}
-	for (const std::string& line : options.serverSettings) { // +sv.<setting> <value>
-		std::string output;
-		console.execute(line, output);
-	}
+	const auto commandLineSettings = [&options, &console] { // +sv.<setting> <value>
+		for (const std::string& line : options.serverSettings) {
+			std::string output;
+			console.execute(line, output);
+		}
+	};
+	commandLineSettings();
 	// The settings and profile objects (after the systems that bind some of
 	// their methods themselves: help pop-ups, bloom, shadows).
 	session.settings.registerConsole(console);
@@ -4404,6 +4422,8 @@ int runGame(Options& options, Session& session)
 				session.settings.setDirectory(dir, folder);
 			}
 			session.profiles.onLoad(folder);
+			loadLocalFriendlyFire(options, session); // +level's; a game the menu starts takes it again
+			commandLineSettings();
 		} else {
 			if (controls.maps().empty()) {
 				loadControls(profileControls(session.settings.profile()));
@@ -4908,6 +4928,8 @@ int runGame(Options& options, Session& session)
 		// singleplayer page's game; any other mode is the Multiplay create
 		// page's, a server other machines join.
 		options.host = map.gameMode != "gpm_sp";
+		loadLocalFriendlyFire(options, session);
+		commandLineSettings(); // still over the files and the page
 		showMenu = false;
 		gameLogic.mapSize = options.mapSize;
 		std::printf("starting %s (%s, %d) with %d bots\n", options.level.c_str(), options.gameMode.c_str(), options.mapSize,
@@ -5579,12 +5601,18 @@ int runGame(Options& options, Session& session)
 		round.setGameMode(options.gameMode);
 		round.setCombatAreas(&combatAreas);
 		round.setPassengerWeapons(&enhancedSettings.enabled, &enhancedSettings.passengerWeapons);
-		if (session.admin) {
-			const net::ServerSettings& sv = session.admin->settings;
+		if (session.admin || !session.client) {
+			// Whoever runs the round: 0x005b7290 reads sv +0x128..+0x134 and
+			// the mines +0x288 without asking for the role.
+			const net::ServerSettings& sv = session.admin ? session.admin->settings : session.localSettings;
 			round.setFriendlyFire({static_cast<float>(sv.soldierFriendlyFire), static_cast<float>(sv.vehicleFriendlyFire),
 				static_cast<float>(sv.soldierSplashFriendlyFire), static_cast<float>(sv.vehicleSplashFriendlyFire)});
 			round.setFriendlyFireWithMines(sv.friendlyFireWithMines);
-			round.setHitIndicatorEnabled(sv.hitIndicator);
+			std::printf("friendly fire: soldiers %d %%, vehicles %d %%, blasts %d / %d %%, mines %d\n", sv.soldierFriendlyFire,
+				sv.vehicleFriendlyFire, sv.soldierSplashFriendlyFire, sv.vehicleSplashFriendlyFire, sv.friendlyFireWithMines);
+		}
+		if (session.admin) {
+			round.setHitIndicatorEnabled(session.admin->settings.hitIndicator);
 		}
 		// The bots see as far as the level's fog lets them (AIDLL 0x10056b20).
 		botSettings.levelFog = lights.fogStartEndAndBase;
@@ -7691,6 +7719,8 @@ int runGame(Options& options, Session& session)
 				setup.serverName = startedGame->serverName.empty() ? setup.serverName : startedGame->serverName;
 				setup.password = startedGame->password;
 			}
+			setup.soldierFriendlyFire = session.localSettings.soldierFriendlyFire;
+			setup.friendlyFireWithMines = session.localSettings.friendlyFireWithMines;
 			setup.contentRoot = options.gameDir; // pure with the mod's std_archive.md5 (Net/ContentCheck.h)
 			setup.modDirectory = options.modPath;
 			if (options.requireLogin) {
@@ -8015,11 +8045,12 @@ int runGame(Options& options, Session& session)
 						return false;
 					}
 					const std::vector<game::GameWorld::SeatLayout> seats = round.vehicleSeats(vehicle->second);
-					if (o->part < 0 || static_cast<size_t>(o->part) >= seats.size()
-						|| static_cast<size_t>(index) >= seats[static_cast<size_t>(o->part)].weapons.size()) {
+					const int seat = o->part - round.firstSeatPart(vehicle->second);
+					if (seat < 0 || static_cast<size_t>(seat) >= seats.size()
+						|| static_cast<size_t>(index) >= seats[static_cast<size_t>(seat)].weapons.size()) {
 						return false;
 					}
-					firearm = templates.find(seats[static_cast<size_t>(o->part)].weapons[static_cast<size_t>(index)].weapon);
+					firearm = templates.find(seats[static_cast<size_t>(seat)].weapons[static_cast<size_t>(index)].weapon);
 				}
 				return firearm && net::firearmSendsHeat(*firearm);
 			});
@@ -8382,9 +8413,10 @@ int runGame(Options& options, Session& session)
 					}
 					me.alive = player->alive;
 					me.soldier = seated->id();
+					me.weapon = round.remoteSoldierWeapon(seated->id()); // in hand in a seat without a camera
 					me.soldierTemplate = seated->objectTemplate();
 					me.vehicle = vehicle->id();
-					me.seat = ghost->part;
+					me.seat = ghost->part - round.firstSeatPart(me.vehicle);
 					me.feet = {vehicle->position().x, vehicle->position().y, vehicle->position().z};
 					if (ghost->hasVelocity) {
 						me.velocity = {ghost->velocity.x, ghost->velocity.y, ghost->velocity.z};
@@ -9182,6 +9214,29 @@ int runGame(Options& options, Session& session)
 			// (GameWorld::animateRemoteSoldier: posed and holding the weapon
 			// in hand, the kit's firearm of the selected item, mask 0x2000;
 			// ours from its prediction).
+			// The weapon a player holds: his kit's firearm of the item index
+			// (-1 unknown: 3, the primary), else its first.
+			const auto heldWeapon = [&](const net::RemotePlayer& p, int item) -> std::string {
+				const auto kit = ghostObjects.find(p.kitGhost);
+				const world::Object* worn = p.kitGhost && kit != ghostObjects.end() ? objects.find(kit->second) : nullptr;
+				if (!worn || !worn->objectTemplate()) {
+					return {};
+				}
+				const int wanted = item >= 0 ? item : 3;
+				std::string first, held;
+				for (const world::ChildTemplate& child : worn->objectTemplate()->children()) {
+					const world::ObjectTemplate* t = templates.find(child.name);
+					if (!t || t->typeName() != "GenericFireArm") {
+						continue;
+					}
+					const auto index = t->settings().find("itemIndex");
+					if (index != t->settings().end() && std::atoi(index->second.c_str()) == wanted) {
+						held = t->name();
+					}
+					first = first.empty() ? t->name() : first;
+				}
+				return held.empty() ? first : held;
+			};
 			std::set<uint32_t> animated;
 			std::vector<client::RemoteSeatGuns::Seat> gunners;
 			for (const net::RemotePlayer& p : client.world().playerList()) {
@@ -9204,8 +9259,10 @@ int runGame(Options& options, Session& session)
 						if (seatGhost->hasOccupantState && (seatGhost->occupantState.mask & 2)) {
 							bodyYaw = seatGhost->occupantState.yaw;
 						}
-						round.animateRemoteSeated(found->second, vehicle->second, seatGhost->part, bodyYaw, 1.0f / 30.0f,
-							seatGhost->seatDucking);
+						client::RemoteSeatGuns::Seat gunner = client::RemoteSeatGuns::seatOf(p, *seatGhost, vehicle->second, round);
+						const bool seatSaysItem = seatGhost->hasOccupantState && (seatGhost->occupantState.mask & 0x2000);
+						round.animateRemoteSeated(found->second, vehicle->second, gunner.seat, bodyYaw, 1.0f / 30.0f,
+							seatGhost->seatDucking, heldWeapon(p, seatSaysItem ? seatGhost->occupantState.weapon : body->weapon));
 						animated.insert(found->second);
 						seatedSoldierTick[ghost] = body->positionTick;
 						if (options.verbose) {
@@ -9219,7 +9276,7 @@ int runGame(Options& options, Session& session)
 								const world::Vec3 a = drawn->position(), b = carrier->position();
 								std::printf("seated %s%s: %s seat %d, soldier at %.1f/%.1f/%.1f%s, vehicle at %.1f/%.1f/%.1f (%.1f m)\n",
 									p.name.c_str(), p.local ? " (us)" : "",
-									carrier->objectTemplate() ? carrier->objectTemplate()->name().c_str() : "?", seatGhost->part, a.x,
+									carrier->objectTemplate() ? carrier->objectTemplate()->name().c_str() : "?", gunner.seat, a.x,
 									a.y, a.z, drawn->hidden() ? " hidden" : "", b.x, b.y, b.z,
 									std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)));
 							}
@@ -9228,17 +9285,6 @@ int runGame(Options& options, Session& session)
 						// client's 0x00590e10 -> 0x004cc7a0: the control
 						// object's input): their rounds' sound and muzzle
 						// effects (RemoteSeatGuns). Our own from the fire held.
-						client::RemoteSeatGuns::Seat gunner;
-						gunner.player = p.id;
-						gunner.vehicle = vehicle->second;
-						gunner.seat = seatGhost->part;
-						for (int g = 0; g < 3; ++g) {
-							gunner.firing[g] = p.fire[static_cast<size_t>(g)].on;
-							gunner.rounds[g] = p.fire[static_cast<size_t>(g)].on ? p.fire[static_cast<size_t>(g)].rounds : -1;
-							gunner.fireMode[g] = p.fire[static_cast<size_t>(g)].on ? p.fire[static_cast<size_t>(g)].fireMode : -1;
-							gunner.active[g] = seatGhost->seatWeapon[g];
-						}
-						gunner.presses = p.firePresses;
 						if (const net::RemoteObject* root = client.world().object(seatGhost->rootGhost ? seatGhost->rootGhost : p.vehicleGhost);
 							root && root->hasVelocity) {
 							gunner.velocity = {root->velocity.x, root->velocity.y, root->velocity.z};
@@ -9337,24 +9383,7 @@ int runGame(Options& options, Session& session)
 				if (g_follow.active && p.id == g_follow.player) {
 					state.muzzleEffects = false; // a followed player in his first person: the follow camera's own
 				}
-				const auto kit = ghostObjects.find(p.kitGhost);
-				const world::Object* worn = p.kitGhost && kit != ghostObjects.end() ? objects.find(kit->second) : nullptr;
-				if (worn && worn->objectTemplate()) {
-					const int wanted = body->weapon >= 0 ? body->weapon : 3;
-					std::string first;
-					for (const world::ChildTemplate& child : worn->objectTemplate()->children()) {
-						const world::ObjectTemplate* t = templates.find(child.name);
-						if (!t || t->typeName() != "GenericFireArm") {
-							continue;
-						}
-						const auto index = t->settings().find("itemIndex");
-						if (index != t->settings().end() && std::atoi(index->second.c_str()) == wanted) {
-							state.weapon = t->name();
-						}
-						first = first.empty() ? t->name() : first;
-					}
-					state.weapon = state.weapon.empty() ? first : state.weapon;
-				}
+				state.weapon = heldWeapon(p, body->weapon);
 				round.animateRemoteSoldier(found->second, state, 1.0f / 30.0f);
 				animated.insert(found->second);
 				if (p.local) {
@@ -9410,13 +9439,8 @@ int runGame(Options& options, Session& session)
 					}
 				}
 			}
+			client::takeAutoFires(client.world(), ghostObjects, round);
 			remoteSeatGuns.step(round, gunners, 1.0f / 30.0f);
-			// The server's drones and sentries (kEvAutoControllerFire, 0x00512ee0).
-			for (const net::AutoFireInfo& gun : client.world().takeAutoFires()) {
-				if (const auto object = ghostObjects.find(gun.object); object != ghostObjects.end()) {
-					round.remoteAutoFire(object->second, gun.fire, gun.altFire);
-				}
-			}
 			// The server's strikes (kEvArtillery kind 2, 0x0050eeb0): the
 			// asset's firearm fires here for its effects.
 			for (const net::StrikeFireInfo& strike : client.world().takeStrikeFires()) {

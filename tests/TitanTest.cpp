@@ -25,6 +25,8 @@
 #include "TelemetryFile.h"
 #include "Game/GameLogic.h"
 #include "Main/HostedGame.h"
+#include "Main/HudWorld.h"
+#include "Main/RemoteGuns.h"
 #include "Net/GameClient.h"
 #include "Net/GhostLayout.h"
 #ifdef BF2142_RENDER_TESTS
@@ -370,6 +372,453 @@ TEST(Titan_SiloOwnershipAndReloadAppearInTopHud)
 		}
 		menu::updateTitanSiloHud(hud, {}, 1);
 		CHECK(iconColors().empty());
+	}
+}
+
+// A silo's launch (its auto controller's press, sent to clients as the other
+// guns' are, 0x005ca2e0 -> event 0x3b): the vent's smoke and sound under its
+// firearm start at the press and, fire.fireLaunchDelay later, again with the
+// missile (0x005d4d80, then the round's 0x005f31d0), on the server and on a
+// joined client's copy, whose missile is the server's ghost alone.
+TEST(Titan_JoinedClientSeesTheSiloLaunch)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Highway_Tampa", 48, true, mod), joined(gameDir, "Highway_Tampa", 0, false, mod);
+		CHECK(level.loaded && joined.loaded && !level.world->missileSilos().empty());
+		if (!level.loaded || !joined.loaded || level.world->missileSilos().empty()) return;
+		const auto silo = level.world->missileSilos().front();
+		const world::Object* real = level.objects.find(silo.object);
+		game::GameLogic logic;
+		logic.startRound();
+		host::HostSetup setup;
+		setup.level = "Highway_Tampa";
+		setup.gameMode = "gpm_ti";
+		setup.gamePort = setup.queryPort = 0;
+		host::HostedGame hosted(*level.world, logic, level.templates, setup);
+		net::GameClient client;
+		client.world().setGhostTemplates([&](uint32_t id) {
+			const world::ObjectTemplate* t = level.templates.findById(id);
+			return t ? net::ghostTemplateFrom(level.templates, *t) : net::GhostTemplateNode {};
+		});
+		net::GameClientOptions options;
+		options.playerName = "Watcher";
+		CHECK(hosted.start() && client.connect("127.0.0.1", hosted.gamePort(), options));
+		world::Object* copy = joined.objects.create(joined.templates.find(real->objectTemplate()->name()), real->position(), real->rotation());
+		CHECK(copy != nullptr);
+		if (!copy) return;
+		effects::EffectManager manager(joined.templates);
+		effects::ObjectEffects vents(joined.templates);
+		effects::ObjectEffects::ObjectState state;
+		state.id = copy->id();
+		state.objectTemplate = copy->objectTemplate();
+		const auto bundles = effects::ObjectEffects::bundlesOf(joined.templates, *copy->objectTemplate());
+		int vent = -1;
+		for (size_t i = 0; i < bundles.size(); ++i) {
+			if (bundles[i].bundle->name() == "e_muzz_mSilo_vent2") vent = static_cast<int>(i);
+		}
+		CHECK(vent >= 0);
+		std::vector<int> there, here, smoke; // the ticks it fired on
+		int now = 0, launch = -1, ghosts = 0;
+		const auto tick = [&] {
+			++now;
+			level.world->tick(1 / 30.0f);
+			hosted.tick();
+			client.update();
+			client.simulatedTick();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			client::takeAutoFires(client.world(), {{hosted.ghostOfObject(silo.object), copy->id()}}, *joined.world);
+			joined.world->tick(1 / 30.0f);
+			CHECK(joined.world->projectiles().empty());
+			there.insert(there.end(), level.world->takeObjectWeaponFires()[silo.object].size(), now);
+			state.firedWeapons.clear();
+			auto fires = joined.world->takeObjectWeaponFires();
+			for (const auto& fire : fires[copy->id()]) {
+				here.push_back(now);
+				state.firedWeapons.push_back({fire.weapon, fire.seat});
+			}
+			const size_t before = manager.emitters();
+			vents.update({state}, manager);
+			if (manager.emitters() > before) smoke.push_back(now);
+			if (launch < 0 && level.world->missileSilos().front().launched == 1) launch = now;
+			for (const auto& p : level.world->projectiles()) {
+				ghosts += p.settings && p.settings->name == "msilo_missile" && client.world().object(hosted.ghostOfObject(0x80000000u | p.serial));
+			}
+		};
+		for (int i = 0; i < 3000 && !(client.world().localPlayer() >= 0 && client.world().object(hosted.ghostOfObject(silo.object))); ++i) tick();
+		CHECK(client.world().localPlayer() >= 0 && client.world().object(hosted.ghostOfObject(silo.object)));
+		for (int i = 0; i < 30; ++i) tick();
+		CHECK(there.empty() && here.empty());
+		smoke.clear();
+		level.world->setControlPointTeam(silo.controlPoint, 1);
+		for (int i = 0; i < 9 * 30; ++i) tick();
+		const auto shown = [](const std::vector<int>& ticks) {
+			std::string s;
+			for (const int t : ticks) s += " " + std::to_string(t);
+			return s;
+		};
+		std::fprintf(stderr, "  %s: launched at %d; fired there%s, here%s, smoke%s; missile seen for %d ticks\n", mod + 5, launch,
+			shown(there).c_str(), shown(here).c_str(), shown(smoke).c_str(), ghosts);
+		CHECK(launch > 0 && there.size() == 2 && there[1] - there[0] == 30 && std::abs(there[1] - launch) <= 1);
+		CHECK(here.size() == 2 && here[1] - here[0] == 30 && here[0] >= there[0] && here[0] - there[0] < 10); // the wire's
+		CHECK(smoke == here && ghosts > 30);
+	}
+}
+
+// The ghosts of a vehicle count every PlayerControlObject of its tree, the
+// root first (0x0067a270): a seat's is its place among the seats, but a
+// Titan's root is no seat, which puts its seats one further.
+TEST(Titan_SeatsAmongTheVehiclesGhosts)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Highway_Tampa", 0, false, mod);
+		CHECK(level.loaded);
+		if (!level.loaded) continue;
+		const auto ridden = [](const world::ObjectTemplate& t) { return t.typeName() == "PlayerControlObject" || t.typeName() == "Parachute"; };
+		std::set<std::string> children;
+		for (const auto& t : level.templates.templates()) {
+			if (!ridden(*t)) continue;
+			for (const auto& child : t->children()) children.insert(child.name);
+		}
+		int vehicles = 0, titans = 0, parachutes = 0;
+		for (const auto& t : level.templates.templates()) {
+			if (!ridden(*t) || !t->settings().count("networkableInfo") || children.count(t->name())) continue;
+			const world::Object* o = level.objects.create(level.templates.find(t->name()), {0, 500, 0});
+			if (!o) continue;
+			const auto seats = level.world->vehicleSeats(o->id());
+			const int first = level.world->firstSeatPart(o->id());
+			const auto ghosts = net::buildGhostLayout(net::ghostTemplateFrom(level.templates, *t));
+			level.objects.remove(o->id());
+			if (t->typeName() == "Parachute") {
+				++parachutes;
+				CHECK(first == 0 && !ghosts.empty()); // (a soldier's own has no seat in the layout: its rider is the root's)
+			}
+			if (seats.empty()) continue;
+			++vehicles;
+			const bool titan = t->name().find("_titan_") != std::string::npos;
+			titans += titan;
+			bool same = first == (titan ? 1 : 0);
+			for (size_t seat = 0; seat < seats.size(); ++seat) {
+				const size_t part = seat + static_cast<size_t>(first);
+				same &= part < ghosts.size() && ghosts[part].name == seats[seat].name;
+			}
+			if (!same) std::fprintf(stderr, "  %s %s: its seats aren't the ghosts from %d\n", mod + 5, t->name().c_str(), first);
+			CHECK(same);
+		}
+		std::fprintf(stderr, "  %s: %d vehicles, %d Titans, %d parachutes\n", mod + 5, vehicles, titans, parachutes);
+		CHECK(vehicles > 40 && titans >= 4 && parachutes > 0);
+	}
+}
+
+// People in a Titan's seats, to a joined client: the wire names the ghost of
+// the seat's own PlayerControlObject (EnterVehicle 0x0050b820, the control
+// record 0x0057e8c0), one past the seat's place. The player himself and a
+// team mate he watches, in every seat; each fires every gun, and where the
+// gun has an auto controller 1.51's server sends its press for a person too
+// (0x005ca2e0), which makes no second round.
+TEST(Titan_JoinedClientSeesPeopleInTheirOwnSeats)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Highway_Tampa", 48, true, mod), joined(gameDir, "Highway_Tampa", 0, false, mod);
+		const uint32_t titan = level.loaded ? level.world->titanOf(1) : 0;
+		const world::Object* real = titan ? level.objects.find(titan) : nullptr;
+		CHECK(joined.loaded && real != nullptr);
+		if (!joined.loaded || !real) return;
+		const auto seats = level.world->vehicleSeats(titan);
+		game::GameLogic logic;
+		logic.startRound();
+		host::HostSetup setup;
+		setup.level = "Highway_Tampa";
+		setup.gameMode = "gpm_ti";
+		setup.gamePort = setup.queryPort = 0;
+		host::HostedGame hosted(*level.world, logic, level.templates, setup);
+		net::GameClient client;
+		client.world().setGhostTemplates([&](uint32_t id) {
+			const world::ObjectTemplate* t = level.templates.findById(id);
+			return t ? net::ghostTemplateFrom(level.templates, *t) : net::GhostTemplateNode {};
+		});
+		net::GameClientOptions options;
+		options.playerName = "Gunner";
+		CHECK(hosted.start() && client.connect("127.0.0.1", hosted.gamePort(), options));
+		world::Object* copy = joined.objects.create(joined.templates.find(real->objectTemplate()->name()), real->position(), real->rotation());
+		CHECK(copy != nullptr);
+		if (!copy) return;
+		hosted.tick(); // gives the objects their ghosts
+		const uint16_t root = hosted.ghostOfObject(titan);
+		CHECK(root != 0);
+		std::map<uint16_t, uint32_t> ghostObjects {{root, copy->id()}};
+		const host::RemoteHudWorld hud(client.world(), *joined.world, ghostObjects);
+		joined.world->setRemotePartPose([&](uint32_t object, const std::string& part, world::Vec3& offset, world::Vec3& rotation) {
+			net::Vec3f o, r;
+			if (object != copy->id() || !client.world().partPose(root, part, o, r)) return false;
+			offset = {o.x, o.y, o.z};
+			rotation = {r.x, r.y, r.z};
+			return true;
+		});
+		client::RemoteSeatGuns guns;
+		std::vector<physics::Vec3> there, here; // where the rounds left
+		std::set<uint32_t> seenThere, seenHere;
+		std::map<int, int> firedBy; // the client's shots, by player
+		bool firing = false;
+		const auto tick = [&] {
+			level.world->tick(1 / 30.0f);
+			hosted.tick();
+			client.update();
+			client.simulatedTick();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			client::takeAutoFires(client.world(), ghostObjects, *joined.world);
+			std::vector<client::RemoteSeatGuns::Seat> gunners; // as the game's loop
+			for (const net::RemotePlayer& p : client.world().playerList()) {
+				const net::RemoteObject* seat = p.alive && p.vehicleGhost ? client.world().object(p.vehicleGhost) : nullptr;
+				if (!seat || seat->rootGhost != root) continue;
+				gunners.push_back(client::RemoteSeatGuns::seatOf(p, *seat, copy->id(), *joined.world));
+				if (p.local) {
+					gunners.back().firing[0] = firing;
+					gunners.back().firing[1] = gunners.back().firing[2] = false;
+					gunners.back().presses = -1;
+				}
+			}
+			guns.step(*joined.world, gunners, 1 / 30.0f);
+			joined.world->tick(1 / 30.0f);
+			for (const auto& p : level.world->projectiles()) {
+				if (p.shooter == titan && seenThere.insert(p.serial).second) there.push_back(p.origin);
+			}
+			for (const auto& p : joined.world->projectiles()) {
+				if (p.shooter == copy->id() && seenHere.insert(p.serial).second) here.push_back(p.origin);
+			}
+			for (const auto& e : joined.world->takeWeaponSounds()) {
+				if (e.kind == game::GameWorld::WeaponSoundEvent::Fire) ++firedBy[e.player];
+			}
+		};
+		const auto until = [&](const std::function<bool()>& done) {
+			for (int i = 0; i < 3000 && !done(); ++i) tick();
+			CHECK(done());
+			return done();
+		};
+		if (!until([&] { return client.world().localPlayer() >= 0 && client.world().object(root); })) return;
+		int problems = 0; // states the client can't read to their end, the player's own record among them
+		client.world().onProblem = [&](const std::string& what, const std::string& text) {
+			if (what.find("length") == std::string::npos && what.find("undecoded") == std::string::npos) return;
+			if (++problems < 5) std::fprintf(stderr, "  %s: %s\n", what.c_str(), text.c_str());
+		};
+		const int me = client.world().localPlayer(), mate = level.world->addPlayer("Mate", 1, false);
+		CHECK(level.world->setPlayerTeam(me, 1));
+		for (const int rider : {mate, me}) {
+			const bool own = rider == me;
+			CHECK(level.world->spawnSoldier(rider));
+			game::GameWorld::PlayerInfo info;
+			CHECK(level.world->playerInfo(rider, info));
+			const uint32_t soldier = info.soldier;
+			if (!until([&] { return client.world().object(hosted.ghostOfObject(soldier)) != nullptr; })) return;
+			const world::Object* body = level.objects.find(soldier);
+			world::Object* drawn = joined.objects.create(joined.templates.find(body->objectTemplate()->name()), body->position());
+			CHECK(drawn != nullptr);
+			if (!drawn) return;
+			ghostObjects[hosted.ghostOfObject(soldier)] = drawn->id();
+			const auto press = [&](const game::SoldierInput& in) { // one tick past the client's own input
+				level.world->setInput(rider, in);
+				level.world->tick(1 / 30.0f);
+				level.world->setInput(rider, {});
+			};
+			// In at the nearest gun, then from seat to seat.
+			physics::Vec3 entry;
+			float radius = 0;
+			int seat = -1;
+			CHECK(level.world->setSoldierPosition(soldier, level.titan(1)->position + physics::Vec3 {0, 11, -30}));
+			CHECK(level.world->titanGunEntry(rider, entry, radius, seat));
+			CHECK(level.world->setSoldierPosition(soldier, entry - physics::Vec3 {0, 1, 0}));
+			game::SoldierInput in;
+			in.use = true;
+			press(in);
+			// The wire, then what the client makes of it.
+			const auto seated = [&](int s) {
+				CHECK(level.world->playerInfo(rider, info) && info.vehicle == titan && info.seat == s);
+				for (int i = 0; i < 15; ++i) tick();
+				const uint16_t ghost = static_cast<uint16_t>(root + 1 + s);
+				const net::RemotePlayer* player = client.world().player(rider);
+				const net::RemoteObject* object = client.world().object(ghost);
+				const net::ControlObjectRecord& control = client.world().controlObject();
+				const bool wire = player && player->vehicleGhost == ghost && object && object->occupant == rider
+					&& client.world().object(root)->occupant == -1
+					&& (!own || (client.world().controlRecent() && control.ghost == ghost && control.vehicle == root));
+				game::GameWorld::PlayerInfo shown;
+				PlayerCamera::Remote view;
+				const bool shows = hud.playerInfo(rider, shown) && hud.followed(rider, view) && shown.vehicle == copy->id()
+					&& view.vehicle == copy->id() && shown.seat == s && view.seat == s && !shown.driving
+					&& hud.vehicleOccupants(copy->id()) == level.world->vehicleOccupants(titan);
+				if (!wire || !shows) {
+					std::fprintf(stderr, "  %s, %s in seat %d (%s, ghost %d): on the wire in %d, own record %d of %d; shown in %d, watched in %d\n", mod + 5,
+						own ? "himself" : "a mate", s, seats[static_cast<size_t>(s)].name.c_str(), ghost, player ? player->vehicleGhost : -1,
+						control.ghost, control.vehicle, shown.seat, view.seat);
+				}
+				CHECK(wire && shows);
+				if (!wire) return;
+				const auto gunner = client::RemoteSeatGuns::seatOf(*player, *object, copy->id(), *joined.world);
+				CHECK(gunner.seat == s);
+				for (int g = 0; g < 3 && !seats[static_cast<size_t>(s)].podLauncher; ++g) { // (a pod array sends no weapon)
+					CHECK(gunner.active[g] == level.world->seatWeaponIndex(titan, s, g));
+				}
+			};
+			int armed = 0;
+			for (int s = 0; s < static_cast<int>(seats.size()); ++s) {
+				const game::GameWorld::SeatLayout& place = seats[static_cast<size_t>(s)];
+				if (place.podLauncher) continue; // not by the seat keys
+				in = {};
+				in.switchSeat = s + 1;
+				press(in);
+				seated(s);
+				// A while on the trigger, with the auto controller's press
+				// as 1.51 sends it, and its release.
+				++armed;
+				const uint16_t ghost = static_cast<uint16_t>(root + 1 + s);
+				const world::ObjectTemplate* gun = level.templates.find(place.name);
+				const bool hub = gun && gun->settings().count("autoControllerTemplateName");
+				there.clear();
+				here.clear();
+				firedBy.clear();
+				in = {};
+				in.fire = true;
+				firing = true;
+				if (own) client.setInput(net::playerInputFrom(in));
+				else level.world->setInput(rider, in);
+				if (hub) client.world().apply(net::makeAutoFire({ghost, true, false}));
+				for (int i = 0; i < 120 && there.size() < 8; ++i) tick();
+				firing = false;
+				if (own) client.setInput({});
+				else level.world->setInput(rider, {});
+				if (hub) client.world().apply(net::makeAutoFire({ghost, false, false}));
+				for (int i = 0; i < 20; ++i) tick();
+				float furthest = 0;
+				for (const auto& a : here) {
+					float nearest = 1e9f;
+					for (const auto& b : there) nearest = std::min(nearest, std::sqrt(physics::lengthSquared(a - b)));
+					furthest = std::max(furthest, nearest);
+				}
+				std::fprintf(stderr, "  %s, %s fires seat %d %s%s: %zu rounds there, %zu here, %.2f m apart, %d shots not his\n", mod + 5,
+					own ? "himself" : "a mate", s, place.weapon.c_str(), hub ? " (auto)" : "", there.size(), here.size(), furthest, firedBy[-1]);
+				// (Not in step to the round: a few rounds' difference.)
+				CHECK(there.size() >= 8 && here.size() + 4 >= there.size() && here.size() <= there.size() + 4 && furthest < 3);
+				CHECK(firedBy[rider] > 0 && firedBy[-1] == 0);
+			}
+			CHECK(armed >= 4);
+			// Out, and into a pod array.
+			for (int i = 0; i < 30; ++i) tick();
+			in = {};
+			in.use = true;
+			press(in);
+			for (int i = 0; i < 30; ++i) tick();
+			CHECK(client.world().player(rider)->vehicleGhost == 0 && client.world().object(static_cast<uint16_t>(root + armed))->occupant == -1);
+			CHECK(level.world->titanPodEntry(rider, entry, radius) && level.world->setSoldierPosition(soldier, entry));
+			press(in);
+			CHECK(level.world->playerInfo(rider, info) && info.seat >= armed && seats[static_cast<size_t>(info.seat)].podLauncher);
+			seated(info.seat);
+			level.world->applyDamage(soldier, 1e6f, -1);
+			for (int i = 0; i < 30; ++i) tick();
+			const size_t quiet = here.size();
+			for (int i = 0; i < 30; ++i) tick();
+			CHECK(here.size() == quiet && hud.vehicleOccupants(copy->id()) == level.world->vehicleOccupants(titan));
+		}
+		CHECK(problems == 0);
+	}
+}
+
+// A client that joins with people in a Titan's guns already (the replay
+// 0x0057dda0) has each in his own gun, one ghost past the seat's place; one
+// who gets out while it loads is on foot there, and so is one who does later.
+TEST(Titan_LateJoinerKnowsTheGunners)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Highway_Tampa", 48, true, mod);
+		const uint32_t titan = level.loaded ? level.world->titanOf(1) : 0;
+		CHECK(titan != 0);
+		if (!titan) return;
+		game::GameLogic logic;
+		logic.startRound();
+		host::HostSetup setup;
+		setup.level = "Highway_Tampa";
+		setup.gameMode = "gpm_ti";
+		setup.gamePort = setup.queryPort = 0;
+		host::HostedGame hosted(*level.world, logic, level.templates, setup);
+		CHECK(hosted.start());
+		const auto hostTick = [&] {
+			level.world->tick(1 / 30.0f);
+			hosted.tick();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		};
+		const auto press = [&](int player, const game::SoldierInput& in) {
+			level.world->setInput(player, in);
+			hostTick();
+			level.world->setInput(player, {});
+			hostTick();
+		};
+		game::GameWorld::PlayerInfo info;
+		game::SoldierInput use;
+		use.use = true;
+		std::vector<int> gunners;
+		for (const int wanted : {1, 4}) {
+			const int player = level.world->addPlayer("Gunner", 1, false);
+			gunners.push_back(player);
+			CHECK(level.world->spawnSoldier(player) && level.world->playerInfo(player, info));
+			physics::Vec3 entry;
+			float radius = 0;
+			int seat = -1;
+			CHECK(level.world->setSoldierPosition(info.soldier, level.titan(1)->position + physics::Vec3 {0, 11, -30}));
+			CHECK(level.world->titanGunEntry(player, entry, radius, seat));
+			CHECK(level.world->setSoldierPosition(info.soldier, entry - physics::Vec3 {0, 1, 0}));
+			press(player, use);
+			game::SoldierInput over;
+			over.switchSeat = wanted + 1;
+			press(player, over);
+			CHECK(level.world->playerInfo(player, info) && info.vehicle == titan && info.seat == wanted);
+		}
+		for (int i = 0; i < 45; ++i) hostTick();
+		const int stays = gunners[0], leaves = gunners[1];
+		net::GameClient client;
+		client.answerLoadAfterLevel = true;
+		client.world().setGhostTemplates([&](uint32_t id) {
+			const world::ObjectTemplate* t = level.templates.findById(id);
+			return t ? net::ghostTemplateFrom(level.templates, *t) : net::GhostTemplateNode {};
+		});
+		CHECK(client.connect("127.0.0.1", hosted.gamePort(), {}));
+		for (int i = 0; i < 3000 && !client.world().hasLevel(); ++i) { client.update(); hostTick(); }
+		press(leaves, use);
+		CHECK(level.world->playerInfo(leaves, info) && info.alive && info.vehicle == 0);
+		client.levelLoaded();
+		const auto run = [&](int ticks) {
+			for (int i = 0; i < ticks; ++i) { client.update(); hostTick(); }
+		};
+		for (int i = 0; i < 3000 && !client.world().roundStarted(); ++i) run(1);
+		run(15);
+		const uint16_t root = hosted.ghostOfObject(titan);
+		const auto occupant = [&](int part) {
+			const net::RemoteObject* o = client.world().object(static_cast<uint16_t>(root + part));
+			return o ? o->occupant : -2;
+		};
+		const net::RemotePlayer *in = client.world().player(stays), *out = client.world().player(leaves);
+		CHECK(in && out && in->alive && out->alive);
+		if (!in || !out) return;
+		std::fprintf(stderr, "  %s: the gunner of seat 1 in ghost %+d, who left in %d; occupants %d %d %d, %d\n", mod + 5,
+			in->vehicleGhost - root, out->vehicleGhost, occupant(0), occupant(1), occupant(2), occupant(5));
+		CHECK(in->vehicleGhost == root + 2 && occupant(2) == stays && occupant(0) == -1 && occupant(1) == -1);
+		CHECK(out->vehicleGhost == 0 && occupant(5) == -1);
+		const std::map<uint16_t, uint32_t> ghostObjects {{root, titan}}; // (the host's Titan stands in for the client's)
+		const host::RemoteHudWorld hud(client.world(), *level.world, ghostObjects);
+		CHECK(hud.playerInfo(stays, info) && info.vehicle == titan && info.seat == 1 && !info.driving);
+		CHECK(hud.vehicleOccupants(titan) == level.world->vehicleOccupants(titan));
+		press(stays, use);
+		run(15);
+		CHECK(level.world->playerInfo(stays, info) && info.vehicle == 0 && in->vehicleGhost == 0 && occupant(2) == -1);
 	}
 }
 
@@ -1300,6 +1749,90 @@ TEST(Titan_GunSeatsAreMannedAndFire)
 	CHECK(info.vehicle == 0);
 }
 
+// A Titan's gunner has no weapon in his hands: every seat of the Titan's has a
+// camera of its own, so entering it puts the weapon away (0x0058cf00 counts
+// the seat's cameras before 0x005cdd60 seats him). Both Titans, each of the six
+// guns, for the gunner himself and as a joined client shows him; he has it
+// again on the deck. (The two pod arrays have their own entries.)
+TEST(Titan_GunnerHasNoWeaponInHand)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	for (const char* mod : {"mods/bf2142", "mods/Project_Remaster_v17_Final"}) {
+		if (!test::runs(mod)) continue;
+		TitanLevel level(gameDir, "Minsk", 48, true, mod);
+		CHECK(level.loaded);
+		if (!level.loaded) return;
+		anim::AnimationSystems systems {[&](const std::string& path, std::vector<uint8_t>& data) { return level.files.readFile(path, data); }};
+		anim::registerAnimationConsoleMethods(level.console, systems);
+		std::string out;
+		level.console.run("Objects/Soldiers/Common/Animations/ValueHolders.inc", {}, out);
+		level.world->setAnimationSystems(&systems, [&](const std::string& path) {
+			return systems.get(path, [&] { level.console.run(path, {}, out); });
+		});
+		for (int team = 1; team <= 2; ++team) {
+			const uint32_t titan = level.world->titanOf(team);
+			const auto seats = level.world->vehicleSeats(titan);
+			CHECK(seats.size() == 8);
+			const int gunner = level.world->addPlayer("Gunner", team, false);
+			CHECK(level.world->spawnSoldier(gunner));
+			game::GameWorld::PlayerInfo me;
+			CHECK(level.world->playerInfo(gunner, me));
+			CHECK(level.world->setSoldierPosition(me.soldier, level.titan(team)->position + physics::Vec3 {0, 11, -30}));
+			physics::Vec3 entry;
+			float radius = 0;
+			int seat = -1;
+			CHECK(level.world->titanGunEntry(gunner, entry, radius, seat));
+			CHECK(level.world->setSoldierPosition(me.soldier, entry - physics::Vec3 {0, 1, 0}));
+			level.run(0.1f);
+			CHECK(level.world->playerInfo(gunner, me) && level.objects.find(me.weapon));
+			CHECK(!level.objects.find(me.weapon)->hidden()); // on the deck
+			const world::Object* soldier = level.objects.find(me.soldier);
+			const std::string rifle = level.objects.find(me.weapon)->objectTemplate()->name();
+			const uint32_t other = level.objects.create(soldier->objectTemplate(), soldier->position())->id();
+			game::GameWorld::RemoteSoldierState foot;
+			foot.weapon = rifle;
+			level.world->animateRemoteSoldier(other, foot, 1 / 30.0f);
+			CHECK(level.world->remoteSoldierWeapon(other) != 0);
+			game::SoldierInput key;
+			key.use = true;
+			level.world->setInput(gunner, key);
+			level.run(0.1f);
+			int guns = 0, drawn = 0;
+			for (int i = 0; i < static_cast<int>(seats.size()); ++i) {
+				CHECK(!seats[static_cast<size_t>(i)].cameras.empty());
+				if (seats[static_cast<size_t>(i)].name.rfind("titan_pod_array", 0) == 0) continue;
+				++guns;
+				key = {};
+				key.switchSeat = i + 1;
+				level.world->setInput(gunner, key);
+				level.run(0.1f);
+				level.world->setInput(gunner, {});
+				level.run(0.1f);
+				CHECK(level.world->playerInfo(gunner, me) && me.vehicle == titan && me.seat == i);
+				drawn += !level.objects.find(me.soldier)->hidden();
+				CHECK(level.objects.find(me.weapon)->hidden());
+				level.world->animateRemoteSeated(other, titan, i, 0, 1 / 30.0f, false, rifle);
+				CHECK(level.world->remoteSoldierWeapon(other) == 0);
+			}
+			std::fprintf(stderr, "  %s team %d: %d guns, the gunner is drawn in %d\n", mod, team, guns, drawn);
+			CHECK(guns == 6 && drawn == 6);
+			key = {};
+			key.use = true;
+			level.world->setInput(gunner, key);
+			level.run(0.1f);
+			level.world->setInput(gunner, {});
+			level.run(0.5f);
+			CHECK(level.world->playerInfo(gunner, me) && me.vehicle == 0);
+			CHECK(!level.objects.find(me.weapon)->hidden());
+			level.world->animateRemoteSoldier(other, foot, 1 / 30.0f);
+			CHECK(level.world->remoteSoldierWeapon(other) != 0);
+		}
+	}
+}
+
 // The team forcefields (collisionGroups 0x100 the PAC Titan's own, 0x200
 // the EU Titan's): an object passes its own team's and meets the other's,
 // but the spawn room's field mesh carries no soldier LOD, so soldiers of
@@ -2105,6 +2638,140 @@ TEST(Titan_ApcPodLandsAndDisappearsOnDeck)
 		}
 		std::fprintf(stderr, "  %s: %d wreck pieces near the pod (%zu before)\n", mod, near, debrisBefore);
 		CHECK(near >= 6);
+	}
+}
+
+namespace {
+// A Remaster soldier with the Madlock MGL in hand on Suez_Canal.
+struct MadlockShooter {
+	TitanLevel level;
+	int id = -1;
+
+	MadlockShooter(const char* gameDir, int team)
+		: level(gameDir, "Suez_Canal", 48, true, "mods/Project_Remaster_v17_Final", true)
+	{
+		game::GameWorld& w = *level.world;
+		id = w.joinPlayer(team);
+		w.setKit(id, "EU_Anti-Vehicle", "us_light_soldier");
+		w.setUnlocks(id, {"UnlockEU_Anti-VehiclePlayer1"});
+		w.setSpawnTitan(id, level.titan(team)->object);
+		CHECK(w.spawnSoldier(id));
+		game::SoldierInput in;
+		in.selectItem = 3;
+		w.setInput(id, in);
+		level.run(0.1f);
+		w.setInput(id, {});
+		level.run(3);
+	}
+	void place(const physics::Vec3& feet, float yaw)
+	{
+		game::GameWorld::PlayerInfo me;
+		level.world->playerInfo(id, me);
+		level.world->setSoldierPosition(me.soldier, feet);
+		for (int i = 0; i < 45; ++i) {
+			level.world->playerInfo(id, me);
+			game::SoldierInput in;
+			in.turn = std::clamp(std::remainder(yaw - me.yaw, 360.0f), -30.0f, 30.0f);
+			level.world->setInput(id, in);
+			level.run(1 / 30.0f);
+		}
+	}
+	// How long the MGL round in the air lives, in seconds.
+	float life()
+	{
+		const auto flying = [&] {
+			const auto& all = level.world->projectiles();
+			return std::any_of(all.begin(), all.end(), [](const game::Projectile& p) { return p.alive && p.settings && p.settings->name == "magnetic_ammo"; });
+		};
+		CHECK(flying());
+		int ticks = 0;
+		while (ticks < 200 && flying()) {
+			level.run(1 / 30.0f);
+			++ticks;
+		}
+		return ticks / 30.0f;
+	}
+	float fire(float pitch)
+	{
+		game::SoldierInput in;
+		in.aimPitch = pitch;
+		in.fire = true;
+		level.world->setInput(id, in);
+		level.run(1 / 30.0f);
+		level.world->setInput(id, {});
+		return life();
+	}
+};
+} // namespace
+
+// The Madlock MGL's rounds (magnetic_ammo: radiusDetonateWithAirVehicles
+// 0.25, which 1.51 reads as off) fired over a Titan's own deck went off at
+// the radius trigger's first poll, some 10 m out: the Titan counted as a
+// vehicle on the ground. They fly their 5 s timeToLive.
+TEST(Titan_RemasterMadlockFliesOverTheDeck)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	for (const int team : {1, 2}) {
+		MadlockShooter shooter(gameDir, team);
+		for (const bool moving : {false, true}) {
+			if (moving) {
+				const auto at = shooter.level.titan(team)->position;
+				CHECK(shooter.level.world->moveTitan(team, at.x * 0.2f, at.z) == game::GameWorld::TitanMove::Accepted);
+				shooter.level.run(12);
+			}
+			const auto titan = *shooter.level.titan(team);
+			CHECK((std::sqrt(physics::lengthSquared(titan.velocity)) > 0.5f) == moving);
+			const auto turn = shooter.level.objects.find(titan.object)->rotation();
+			const physics::Vec3 foredeck {0, team == 2 ? 8.7f : 10.6f, -5};
+			shooter.place(titan.position + physics::Mat3::fromYawPitchRoll({turn.x, turn.y, turn.z}).transform(foredeck), turn.x + 180);
+			const float lived = shooter.fire(0);
+			std::fprintf(stderr, "  MGL over Titan %d, %s: %.2f s\n", team, moving ? "moving" : "still", lived);
+			CHECK(lived > 4.9f && lived < 5.2f);
+		}
+	}
+}
+
+// The same rounds still take a vehicle on the ground. A walker on terrain
+// counts as airborne: its feet have no vehicle LOD to meet the ground with
+// (0x006ba2e0) and the legs' own ground pass (0x006cf5c0) doesn't clear the
+// root's +0x249.
+TEST(Titan_RemasterMadlockTakesGroundedVehicles)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	MadlockShooter shooter(gameDir, 2);
+	TitanLevel& level = shooter.level;
+	const auto on = [&](float x, float z) { return physics::Vec3 {x, level.heightmaps.primary()->heightAt(x, z), z}; };
+	const auto park = [&](const char* kind) {
+		const physics::Vec3 at = on(60, -128);
+		const world::Object* vehicle = level.objects.create(level.templates.find(kind), {at.x, at.y + 1.5f, at.z});
+		level.run(5);
+		return vehicle;
+	};
+	const uint32_t tank = park("eu_tank")->id();
+	shooter.place(on(60, -150), 0);
+	const float shot = shooter.fire(4);
+	std::fprintf(stderr, "  MGL at a parked tank: %.2f s\n", shot);
+	CHECK(shot > 0.3f && shot < 1.5f); // past the first poll in the open, gone by the tank
+	level.objects.remove(tank);
+	for (const auto& [kind, taken] : {std::pair {"as_tank", true}, {"eu_apc", true}, {"eu_fav", true}, {"us_heavy_mech", false}, {"as_heavy_mech", false}}) {
+		const world::Object* vehicle = park(kind);
+		physics::Vec3 low, high;
+		CHECK(level.world->objectBox(vehicle->id(), low, high));
+		const auto& at = vehicle->position();
+		CHECK(level.world->launchProjectile("magnetic_ammo", {at.x, at.y + high.y - 0.1f, at.z}, {0, 0.1f, 0}));
+		const float lived = shooter.life();
+		std::fprintf(stderr, "  MGL set on a parked %s: %.2f s\n", kind, lived);
+		CHECK(taken ? lived < 0.5f : lived > 4.9f);
+		level.objects.remove(vehicle->id());
+		level.run(0.2f);
 	}
 }
 
@@ -5412,6 +6079,100 @@ TEST(Titan_ThrownSupplyHubsLandOnDeck)
 	}
 }
 
+namespace {
+// Rounds with the Madlock MGL's radius trigger (0.5 m, MTYVehicle, any
+// speed, no radiusDetonateWithAirVehicles) set down at the points: how many
+// go off within two polls.
+int radiusTriggered(TitanLevel& level, const std::vector<physics::Vec3>& points)
+{
+	if (!level.templates.find("trigger_probe")) {
+		auto& s = level.templates.create("GenericProjectile", "trigger_probe")->settings();
+		s["detonation.explosionDamage"] = "0";
+		s["detonation.triggerRadius"] = "0.5";
+		s["detonation.triggerType"] = "MTYVehicle";
+		s["gravityModifier"] = "0";
+		s["timeToLive"] = "CRD_NONE/1/0/0";
+	}
+	for (const physics::Vec3& at : points) {
+		CHECK(level.world->launchProjectile("trigger_probe", at, {0, 0.001f, 0}));
+	}
+	level.run(0.6f);
+	const int left = static_cast<int>(level.world->projectilesInFlight());
+	level.run(0.6f); // the rest's timeToLive
+	CHECK(level.world->projectilesInFlight() == 0);
+	return static_cast<int>(points.size()) - left;
+}
+} // namespace
+
+// A walker counts as airborne on terrain, but not on a static object: the
+// legs' object pass clears the root's +0x249 against a non-mobile response
+// (0x006cf20b), and its sleep keeps that (0x006c9290). On Suez_Canal's
+// industrial bridge (-512/47/-36) a radius trigger without
+// radiusDetonateWithAirVehicles takes it, settling and asleep.
+TEST(Titan_RadiusTriggerTakesAWalkerOnABridge)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	TitanLevel level(gameDir, "Suez_Canal", 48, true, nullptr, true);
+	const float ground = level.heightmaps.primary()->heightAt(60, -128);
+	for (const char* kind : {"us_heavy_mech", "as_heavy_mech"}) {
+		for (const bool bridge : {true, false}) {
+			const uint32_t mech = level.objects.create(level.templates.find(kind),
+				bridge ? world::Vec3 {-512, 51, -36} : world::Vec3 {60, ground + 4, -128})->id();
+			level.run(0.5f);
+			for (const bool asleep : {false, true}) {
+				CHECK(level.world->bodyAsleep(mech) == asleep);
+				physics::Vec3 low, high;
+				CHECK(level.world->objectBox(mech, low, high));
+				const auto& at = level.objects.find(mech)->position();
+				CHECK(!bridge || at.y > 53); // on the deck, 18 m over the terrain
+				CHECK(radiusTriggered(level, {{at.x, at.y + high.y - 0.1f, at.z}}) == (bridge ? 1 : 0));
+				level.run(3);
+			}
+			level.objects.remove(mech);
+			level.run(0.2f);
+		}
+	}
+}
+
+// The trigger's sphere query (0x005ea14e) asks for the flags 0x1000108, all
+// of them (0x006f4bd0): 8 is a mobile node's (0x005f6cf0). A static gun or a
+// bipod (hasMobilePhysics 0) is no candidate, wherever the round lies; a
+// sentry gun is.
+TEST(Titan_RadiusTriggerLeavesStationaryGuns)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	TitanLevel level(gameDir, "Suez_Canal", 48);
+	const float ground = level.heightmaps.primary()->heightAt(60, -128);
+	for (const auto& [kind, mobile] : {std::pair {"static_aa", false}, {"static_ap", false}, {"static_av", false},
+			 {"eu_bipod", false}, {"as_bipod", false}, {"eu_sentrygun", true}}) {
+		const world::Object* gun = level.objects.create(level.templates.find(kind), {60, ground, -128});
+		level.run(3);
+		physics::Vec3 low, high;
+		CHECK(level.world->objectBox(gun->id(), low, high));
+		const auto& at = gun->position();
+		std::vector<physics::Vec3> points; // in its box and 0.3 m round it
+		for (int i = 0; i < 343; ++i) {
+			const physics::Vec3 p {at.x + low.x - 0.3f + (high.x - low.x + 0.6f) * (i % 7) / 6,
+				at.y + low.y + (high.y - low.y + 0.3f) * (i / 7 % 7) / 6, at.z + low.z - 0.3f + (high.z - low.z + 0.6f) * (i / 49) / 6};
+			if (p.y > level.heightmaps.primary()->heightAt(p.x, p.z) + 0.05f) {
+				points.push_back(p);
+			}
+		}
+		const int taken = radiusTriggered(level, points);
+		std::fprintf(stderr, "  %s: %d of %zu rounds went off\n", kind, taken, points.size());
+		CHECK(points.size() > 200);
+		CHECK(mobile ? taken > 200 : taken == 0);
+		level.objects.remove(gun->id());
+		level.run(0.2f);
+	}
+}
+
 // Suez_Canal's EU Titan: a soldier walking out of its spawn room crosses
 // the deck's seams, a centimetre or two down, and spends a tick in the air
 // at each. The Soldier asks for no velocity in the air (0x00588420) and the
@@ -6714,6 +7475,51 @@ static int ridersOnAMovingDeck(const char* map, int team, bool move)
 	CHECK(travelled > 5); // it moved under them
 	CHECK(level.world->bodyAsleep(titan.object));
 	return deaths;
+}
+
+// The radius trigger's target test (0x005e8e35): without
+// radiusDetonateWithAirVehicles it refuses a target whose node touches
+// nothing (slot 0x1b8), and a Titan's never does; a tank on the ground sets
+// off a round with the flag or without.
+TEST(Titan_RadiusTriggerTakesATitanAsAirborne)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	TitanLevel level(gameDir, "Suez_Canal", 48);
+	for (const char* flag : {"0", "1"}) {
+		auto& s = level.templates.create("GenericProjectile", std::string("trigger_") + flag)->settings();
+		s["detonation.explosionDamage"] = "0";
+		s["detonation.triggerRadius"] = "0.5";
+		s["detonation.triggerType"] = "MTYVehicle";
+		s["detonation.radiusDetonateWithAirVehicles"] = flag;
+		s["gravityModifier"] = "0";
+		s["timeToLive"] = "CRD_NONE/5/0/0";
+	}
+	const auto goesOff = [&](const char* round, const physics::Vec3& at) {
+		CHECK(level.world->launchProjectile(round, at, {0, 0.01f, 0}));
+		const auto serial = level.world->projectiles().back().serial;
+		level.run(0.6f); // two polls
+		const auto& all = level.world->projectiles();
+		return std::none_of(all.begin(), all.end(), [&](const game::Projectile& p) { return p.alive && p.serial == serial; });
+	};
+	for (const int team : {1, 2}) {
+		const auto titan = *level.titan(team);
+		const auto turn = level.objects.find(titan.object)->rotation();
+		const physics::Vec3 overDeck = titan.position
+			+ physics::Mat3::fromYawPitchRoll({turn.x, turn.y, turn.z}).transform({0, team == 2 ? 10.3f : 12.2f, -5});
+		CHECK(!goesOff("trigger_0", overDeck));
+		CHECK(goesOff("trigger_1", overDeck));
+	}
+	const float ground = level.heightmaps.primary()->heightAt(60, -128);
+	const world::Object* tank = level.objects.create(level.templates.find("eu_tank"), {60, ground + 1, -128});
+	level.run(4);
+	physics::Vec3 low, high;
+	CHECK(level.world->objectBox(tank->id(), low, high));
+	const physics::Vec3 onTank {tank->position().x, tank->position().y + high.y - 0.1f, tank->position().z};
+	CHECK(goesOff("trigger_0", onTank));
+	CHECK(goesOff("trigger_1", onTank));
 }
 
 TEST(Titan_RidersSurviveAMovingDeck)

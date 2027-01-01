@@ -836,6 +836,20 @@ TEST(Weapons_ProjectileKinds)
 	CHECK(!m.remote && m.triggerRadius == 3 && m.explosionRadius == 8);
 }
 
+// A bool setting as 1.51's istringstream reads it (0x004f43e2): the digits
+// ahead of the point. Project Remaster's magnetic_ammo has 0.25.
+TEST(Weapons_RadiusDetonateWithAirVehiclesIsABool)
+{
+	world::ObjectTemplateManager templates;
+	templates.registerType(1, "GenericProjectile");
+	world::ObjectTemplate* round = templates.create("GenericProjectile", "round");
+	CHECK(!game::ProjectileSettings::fromTemplate(*round).radiusDetonateWithAirVehicles);
+	for (const auto& [text, on] : {std::pair {"0", false}, {"0.25", false}, {"0.99", false}, {"1", true}, {"1.5", true}, {"3000000000", false}, {"nan", false}}) {
+		round->settings()["detonation.radiusDetonateWithAirVehicles"] = text;
+		CHECK(game::ProjectileSettings::fromTemplate(*round).radiusDetonateWithAirVehicles == on);
+	}
+}
+
 TEST(Weapons_ExplosionFalloffAndEmpSteps)
 {
 	// 0x005a61a0: full within a fifth of the radius, then linear.
@@ -2276,6 +2290,17 @@ TEST(Weapons_RadiusTriggerShape)
 	CHECK(game::radiusTriggerShape(mine, {0, 0, 0}, facing, soldier));
 	soldier.origin = {0, 0, -1}; // behind
 	CHECK(!game::radiusTriggerShape(mine, {0, 0, 0}, facing, soldier));
+	// The edge is in (0x005e8cea, 0x005e8d2d refuse only what is past it).
+	for (const physics::Vec3& edge : {physics::Vec3 {0.4f, 0, 0}, physics::Vec3 {-0.4f, 0, 0}, physics::Vec3 {0, 0.9f, 0}, physics::Vec3 {0.4f, -0.9f, 0}}) {
+		soldier.origin = edge;
+		CHECK(game::radiusTriggerShape(mine, {0, 0, 0}, facing, soldier));
+		soldier.origin = edge * 1.001f;
+		CHECK(!game::radiusTriggerShape(mine, {0, 0, 0}, facing, soldier));
+	}
+	// Past 90 degrees the tangent's sign shuts it across, not up (0x005e8cc8, 0x005e8d0d).
+	mine.triggerAngle = 120;
+	soldier.origin = {0.5f, 0, 2};
+	CHECK(!game::radiusTriggerShape(mine, {0, 0, 0}, facing, soldier));
 	// 360 degrees (the static AA's flak): only a line ahead as wide as the box.
 	mine.triggerAngle = 360;
 	mine.triggerMinSpeed = 0.01f;
@@ -2284,6 +2309,22 @@ TEST(Weapons_RadiusTriggerShape)
 	CHECK(game::radiusTriggerShape(mine, {0, 0, 0}, facing, car));
 	car.origin = {1.6f, 0, 2.5f};
 	CHECK(!game::radiusTriggerShape(mine, {0, 0, 0}, facing, car));
+}
+
+// A directional charge's cone on a soldier (0x005a6370): ahead, within
+// tan(angle) x z of the axis across and up, less half his box.
+TEST(Weapons_BlastCone)
+{
+	const auto reaches = [](float angle, const physics::Vec3& local) { return game::blastConeReaches(angle, local, 0.8f, 1.8f); };
+	// 45 degrees, 2 m ahead: 2 m and half the box to each side, and up.
+	CHECK(reaches(45, {2.39f, 0, 2}) && reaches(45, {-2.39f, 0, 2}) && !reaches(45, {2.41f, 0, 2}) && !reaches(45, {-2.41f, 0, 2}));
+	CHECK(reaches(45, {0, 2.89f, 2}) && reaches(45, {0, -2.89f, 2}) && !reaches(45, {0, 2.91f, 2}) && !reaches(45, {0, -2.91f, 2}));
+	// Level with the mine only his box counts, its edge too; behind it nothing does.
+	CHECK(reaches(45, {0.4f, 0.9f, 0}) && !reaches(45, {0.41f, 0, 0}) && !reaches(45, {0, 0.91f, 0}));
+	CHECK(!reaches(45, {0, 0, -0.01f}));
+	// No angle: all round. Past 90 the tangent's sign shuts it across.
+	CHECK(reaches(0, {5, 5, -5}) && reaches(-1, {5, 5, -5}));
+	CHECK(!reaches(120, {0, 0, 2}) && reaches(120, {0, 0, 0.2f}));
 }
 
 // A stuck round's frame (0x005e83d0): up the face's normal, the x axis it

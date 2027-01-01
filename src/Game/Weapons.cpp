@@ -112,18 +112,23 @@ bool radiusTriggerShape(const ProjectileSettings& mine, const physics::Vec3& min
 				return false;
 			}
 		}
-	} else {
-		const physics::Vec3 local = mineFrame.untransform(c.origin - minePosition);
-		if (local.z < 0) {
-			return false; // behind it
-		}
-		const float reach = std::fabs(std::tan(mine.triggerAngle * 0.017453292f) * local.z); // DAT_00a02d70
-		if (std::fabs(local.x) - (c.boxMax.x - c.boxMin.x) * 0.5f >= reach
-			|| std::fabs(local.y) - (c.boxMax.y - c.boxMin.y) * 0.5f >= reach) {
-			return false;
-		}
+	} else if (!blastConeReaches(mine.triggerAngle, mineFrame.untransform(c.origin - minePosition), c.boxMax.x - c.boxMin.x,
+				   c.boxMax.y - c.boxMin.y)) {
+		return false; // 0x005e8cea, 0x005e8d2d: the cone's own comparisons
 	}
 	return std::sqrt(physics::lengthSquared(c.velocity)) >= mine.triggerMinSpeed; // the node's slot 100
+}
+
+bool blastConeReaches(float coneAngle, const physics::Vec3& local, float boxWidth, float boxHeight)
+{
+	if (coneAngle <= 0) {
+		return true;
+	}
+	if (local.z < 0) {
+		return false;
+	}
+	const float reach = std::tan(coneAngle * 0.017453292f) * local.z; // across, past 90 degrees, its sign counts
+	return std::fabs(local.x) - boxWidth * 0.5f <= reach && std::fabs(local.y) - boxHeight * 0.5f <= std::fabs(reach);
 }
 
 physics::Mat3 stuckFrame(const physics::Mat3& before, const physics::Vec3& normal)
@@ -268,7 +273,8 @@ ProjectileSettings ProjectileSettings::fromTemplate(const world::ObjectTemplate&
 	s.allowLiquidPenetration = number(t, "penetrate.allowLiquidPenetration", 1) != 0;
 	s.triggerRadius = number(t, "detonation.triggerRadius", 0);
 	s.triggerAngle = number(t, "detonation.triggerAngle", 0); // 0x005e9df0
-	s.radiusDetonateWithAirVehicles = number(t, "detonation.radiusDetonateWithAirVehicles", 0) != 0;
+	// A bool (0x004f43e2): 1.51 reads the digits ahead of the point, as 0 or 1.
+	s.radiusDetonateWithAirVehicles = std::trunc(number(t, "detonation.radiusDetonateWithAirVehicles", 0)) == 1;
 	s.triggerMinSpeed = number(t, "detonation.triggerVictimMinSpeed", 0);
 	if (const auto type = t.settings().find("detonation.triggerType"); type != t.settings().end()) {
 		static const char* const kTypes[] = {"MTYNone", "MTYPersonnel", "MTYVehicle", "MTYPco"};
@@ -1109,7 +1115,9 @@ bool FireArm::fire(float seconds, bool trigger, bool soft)
 			return false;
 		}
 	}
-	// fireStartDelay: the spin-up (see FireArmSettings).
+	// fireStartDelay: the spin-up (see FireArmSettings). A press in a round's
+	// interval, the tick it ends included, is refused (0x005c50e0, busy by
+	// 0x005d3c40) and the held trigger fires on without one.
 	if (m_startDelay >= 0) {
 		if (!m_triggerWas) {
 			m_startDelay = -1; // released: dropped (0x005f1630)
@@ -1122,7 +1130,7 @@ bool FireArm::fire(float seconds, bool trigger, bool soft)
 			return false;
 		}
 		m_startDelay = -1; // through: the round goes (0x005f18b0)
-	} else if (pressed && trigger && m_settings.fireStartDelay.a != 0 && !m_settings.multiFire && m_cooldown <= 0
+	} else if (pressed && trigger && m_settings.fireStartDelay.a != 0 && !m_settings.multiFire && !inRoundInterval
 		&& (unlimited || m_rounds > 0) && (mode != kFireBurst || m_burstLeft >= std::max(m_settings.burstSize, 1))) {
 		const int ticks = static_cast<int>(std::nearbyint(30 * std::max(0.0f, m_settings.fireStartDelay.sample(m_startRandom))));
 		if (ticks > 0) {
