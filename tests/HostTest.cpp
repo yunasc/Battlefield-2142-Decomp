@@ -14,6 +14,7 @@
 #include "Input/ControlMap.h"
 #include "Main/HostedGame.h"
 #include "Main/HudMenusComm.h"
+#include "Main/HudMenusVehicles.h"
 #include "Main/HudWorld.h"
 #include "Main/Prediction.h"
 #include "Main/RemoteGuns.h"
@@ -3106,6 +3107,7 @@ TEST(NetHost_JoinedRepairCells)
 // from the launch until he is out, and he is on foot again after it.
 TEST(NetHost_JoinedPodOnTheMap)
 {
+	namespace menu = dice::hfe::menu;
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
 	if (!gameDir) {
 		return;
@@ -3171,7 +3173,20 @@ TEST(NetHost_JoinedPodOnTheMap)
 		const dice::hfe::world::Object* object = round.objects().find(pod);
 		const uint32_t podTemplate = object->objectTemplate()->id();
 		int known = 0, good = 0, steps = 0;
-		bool landed = false;
+		bool landed = false, sawSeat = false, checkedExit = false;
+		const auto podSeats = round.vehicleSeats(pod);
+		const menu::MapCalls calls;
+		const auto hasIcon = [&](const host::HudWorld& view) {
+			host::HudWorld::PlayerInfo local;
+			CHECK(view.playerInfo(me, local));
+			const auto& t = *object->objectTemplate();
+			const auto selected = menu::mapRider(view, local, pod, podSeats, t.name());
+			const auto relation = menu::vehicleRelation(selected.occupied, selected.mine, selected.player.team, object->team(), local.team);
+			menu::VehicleMarker marker;
+			return menu::vehicleMarker(t, relation, false, false, marker) && marker.asPlayer
+				&& selected.player.id == rider && selected.showPlayerIcon(pod, me, calls)
+				&& menu::mateMarker(menu::mateInput(selected.player, local)).texture == "Ingame/Player/Icons/Minimap/mini_Soldier.tga";
+		};
 		for (; steps < 900 && !landed; ++steps) {
 			step();
 			if (steps == 20) {
@@ -3187,8 +3202,29 @@ TEST(NetHost_JoinedPodOnTheMap)
 			if (info.vehicle == pod && round.objects().find(pod)) { // (the host's object stands in for the client's)
 				++known;
 				const auto list = hud.vehicleList();
+				const auto occupants = hud.vehicleOccupants(pod);
+				const auto* player = client.world().player(rider);
+				if (player && player->vehicleGhost) {
+					CHECK(occupants == std::vector<int> {rider});
+					sawSeat = true;
+				} else {
+					// Only our control record can still name the pod after ExitVehicle.
+					CHECK(player && rider == me && sawSeat && occupants == std::vector<int> {-1});
+				}
 				good += std::count_if(list.begin(), list.end(), [pod](const auto& v) { return v.object == pod; }) == 1
-					&& hud.vehicleOccupants(pod) == std::vector<int> {rider} ? 1 : 0;
+					&& hasIcon(hud) ? 1 : 0;
+				if (!checkedExit && known == 10) {
+					// Deliver exit before the next control record, without disturbing the live flight.
+					auto snapshot = client.world();
+					net::GameEvent exit;
+					exit.type = net::kEvExitVehicle;
+					exit.values = {static_cast<uint32_t>(rider), 0};
+					CHECK(snapshot.apply(exit));
+					const host::RemoteHudWorld after(snapshot, round, ghostObjects);
+					CHECK(after.vehicleOccupants(pod) == std::vector<int> {-1});
+					CHECK(hasIcon(after) == (rider == me));
+					checkedExit = true;
+				}
 			} else if (info.vehicle == pod) {
 				continue; // the client's own control record is a few ticks behind
 			} else if (known > 0) {
@@ -3198,13 +3234,17 @@ TEST(NetHost_JoinedPodOnTheMap)
 		}
 		std::fprintf(stderr, "  %s in the pod for %d of the client's ticks, on its map in %d; out after %d\n",
 			rider == me ? "the client" : "a mate", known, good, steps);
-		CHECK(landed && known > 20 && good == known);
+		CHECK(landed && sawSeat && checkedExit && known > 20 && good == known);
 		dice::hfe::game::GameWorld::PlayerInfo out;
 		CHECK(round.playerInfo(rider, out));
 		round.setSoldierPosition(out.soldier, {60, 0, 60}); // clear of the next pod
 		for (int i = 0; i < 15; ++i) {
 			step();
 		}
+		const auto* onFoot = client.world().player(rider);
+		CHECK(onFoot && !onFoot->vehicleGhost);
+		const auto remaining = hud.vehicleOccupants(pod);
+		CHECK(remaining.empty() || remaining == std::vector<int> {-1});
 		ghostObjects.clear();
 	}
 	client.disconnect();

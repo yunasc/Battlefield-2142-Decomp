@@ -954,6 +954,14 @@ private:
 	bool m_medic = false, m_ammo = false, m_repair = false; // +0x7c, +0x7d, +0x7e
 };
 
+struct MapRider {
+	game::GameWorld::PlayerInfo player;
+	bool occupied, mine;
+	bool showPlayerIcon(uint32_t vehicle, int localPlayer, const MapCalls& calls) const;
+};
+MapRider mapRider(const host::HudWorld& world, const game::GameWorld::PlayerInfo& me, uint32_t vehicle,
+	const std::vector<game::GameWorld::SeatLayout>& seats, const std::string& vehicleName);
+
 // A teammate on the map (Bf2MenuMapNode's players, 0x00792980). Each is
 // three markers (the icon at -0xd8, the arrow at -0xa0, the health bar at
 // -0x68 of its frame, 0x00792ad0..0x00792be2), the icon's 0x34-byte record
@@ -1031,6 +1039,7 @@ struct MateMarker {
 	bool disc = false;
 	float discColor[4] = {1, 0, 0, 1};
 };
+MateInput mateInput(const game::GameWorld::PlayerInfo& player, const game::GameWorld::PlayerInfo& me);
 MateMarker mateMarker(const MateInput& in);
 // A vehicle icon's colour (0x00793b60 at 0x007950bc -> slot 0xf0,
 // 0x00781900, with the player 0x00781680 picked: the local player when

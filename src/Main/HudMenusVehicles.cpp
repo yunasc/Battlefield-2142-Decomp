@@ -1600,6 +1600,63 @@ bool radioFlashOn(float flashLeft, float clock)
 	return flashLeft > 0 && std::fmod(clock, 1.0f) <= 0.5f;
 }
 
+MapRider mapRider(const host::HudWorld& world, const game::GameWorld::PlayerInfo& me, uint32_t vehicle,
+	const std::vector<game::GameWorld::SeatLayout>& seats, const std::string& vehicleName)
+{
+	// 0x00781680's player: of the players in the seats of the vehicle's own PlayerControlObject
+	// (0x0042b2f0, its slot 0x64 list), the local player, else one of them. A seat of a
+	// PlayerControlObject under it (a Titan's gun hubs, a tank's cupola) has its own list, so
+	// its gunner is no rider: the Titan stays the team's blue, squad or not.
+	const auto rootSeat = [&](const game::GameWorld::PlayerInfo& who) {
+		if (who.seat < 0 || static_cast<size_t>(who.seat) >= seats.size()) {
+			return true; // the seat unknown (a joined game's): as before
+		}
+		const std::string& a = seats[static_cast<size_t>(who.seat)].name;
+		const std::string& b = vehicleName;
+		return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+			return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+		});
+	};
+	game::GameWorld::PlayerInfo rider;
+	bool occupied = false;
+	for (const int occupant : world.vehicleOccupants(vehicle)) {
+		game::GameWorld::PlayerInfo who;
+		if (occupant >= 0 && world.playerInfo(occupant, who) && rootSeat(who)) {
+			if (!occupied || who.id == me.id) {
+				rider = who;
+			}
+			occupied = true;
+		}
+	}
+	const bool mine = me.alive && me.vehicle == vehicle && rootSeat(me);
+	// ExitVehicle can clear the seat before our control record leaves the pod.
+	if (mine) {
+		rider = me;
+	}
+	return {std::move(rider), occupied, mine};
+}
+
+bool MapRider::showPlayerIcon(uint32_t vehicle, int localPlayer, const MapCalls& calls) const
+{
+	// A landed pod keeps its seat for 0.1 s (0x007817f3). After exit or under a
+	// radio call (0x00794e3e), the soldier pass handles the icon instead.
+	return (occupied || mine) && player.alive && player.vehicle == vehicle
+		&& (player.id == localPlayer || calls.icon(player.id).empty());
+}
+
+MateInput mateInput(const game::GameWorld::PlayerInfo& player, const game::GameWorld::PlayerInfo& me)
+{
+	MateInput in;
+	in.commander = player.commander;
+	in.squadLeader = player.squadLeader;
+	in.squad = player.squad;
+	in.localSquad = me.squad;
+	in.sharesVehicle = me.alive && me.vehicle != 0 && player.vehicle == me.vehicle;
+	in.onFoot = player.vehicle == 0 || player.ladder != 0;
+	in.yaw = player.yaw;
+	return in;
+}
+
 MateMarker mateMarker(const MateInput& in)
 {
 	MateMarker m;

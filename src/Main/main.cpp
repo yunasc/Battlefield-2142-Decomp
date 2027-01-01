@@ -1300,18 +1300,6 @@ void updateMap(hud::HudManager& hud, const host::HudWorld& world, game::GameWorl
 			break;
 		}
 	}
-	// A player as a teammate on the map (menu::mateMarker), for the soldiers and the vehicles' riders.
-	const auto mateInput = [&me](const game::GameWorld::PlayerInfo& player) {
-		dice::hfe::menu::MateInput in;
-		in.commander = player.commander;
-		in.squadLeader = player.squadLeader;
-		in.squad = player.squad;
-		in.localSquad = me.squad;
-		in.sharesVehicle = me.alive && me.vehicle != 0 && player.vehicle == me.vehicle;
-		in.onFoot = player.vehicle == 0 || player.ladder != 0;
-		in.yaw = player.yaw;
-		return in;
-	};
 	// A teammate talking on the voice gets the same 12 s marker as a radio line, not restarted while
 	// it lasts (0x00793364 / 0x00794a60: not the local player, not muted; 0x00790d60).
 	const auto radioFlash = [&hud, &me](int player) {
@@ -1344,36 +1332,10 @@ void updateMap(hud::HudManager& hud, const host::HudWorld& world, game::GameWorl
 				commanderScreen && hud.commanderMapZoom() == 2)) {
 			continue;
 		}
-		// 0x00781680's player: of the players in the seats of the vehicle's own PlayerControlObject
-		// (0x0042b2f0, its slot 0x64 list), the local player, else one of them. A seat of a
-		// PlayerControlObject under it (a Titan's gun hubs, a tank's cupola) has its own list, so
-		// its gunner is no rider: the Titan stays the team's blue, squad or not.
 		const auto seats = round.vehicleSeats(vehicle.object);
-		const auto rootSeat = [&](const game::GameWorld::PlayerInfo& who) {
-			if (who.seat < 0 || static_cast<size_t>(who.seat) >= seats.size()) {
-				return true; // the seat unknown (a joined game's): as before
-			}
-			const std::string& a = seats[static_cast<size_t>(who.seat)].name;
-			const std::string& b = t.name();
-			return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-				return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
-			});
-		};
-		game::GameWorld::PlayerInfo rider;
-		bool occupied = false;
-		for (const int occupant : world.vehicleOccupants(vehicle.object)) {
-			game::GameWorld::PlayerInfo who;
-			if (occupant >= 0 && world.playerInfo(occupant, who) && rootSeat(who)) {
-				if (!occupied || who.id == me.id) {
-					rider = who;
-				}
-				occupied = true;
-			}
-		}
-		const bool mine = me.alive && me.vehicle == vehicle.object && rootSeat(me);
-		if (mine) {
-			rider = me;
-		}
+		const auto selection = dice::hfe::menu::mapRider(world, me, vehicle.object, seats, t.name());
+		const auto& rider = selection.player;
+		const bool occupied = selection.occupied, mine = selection.mine;
 		// The rider's radio or voice marker (0x007841e0 by his soldier); never the local
 		// player's own vehicle (0x00794a29, relation 0x25).
 		const bool flashing = occupied && !mine && radioFlash(rider.id);
@@ -1391,7 +1353,7 @@ void updateMap(hud::HudManager& hud, const host::HudWorld& world, game::GameWorl
 		if (!dice::hfe::menu::vehicleMarker(t, relation, inside, false, look)) {
 			continue;
 		}
-		dice::hfe::menu::MateInput riderIn = mateInput(rider);
+		dice::hfe::menu::MateInput riderIn = dice::hfe::menu::mateInput(rider, me);
 		auto color = dice::hfe::menu::vehicleMapColor(relation, occupied || mine ? &riderIn : nullptr);
 		if (flashing) {
 			std::copy(kRadioFlashColor, kRadioFlashColor + 4, color.begin());
@@ -1402,10 +1364,7 @@ void updateMap(hud::HudManager& hud, const host::HudWorld& world, game::GameWorl
 		// (0x00794fa5) nothing.
 		if (look.asPlayer) {
 			const bool local = rider.id == me.id;
-			// Out already (0x007817f3: a landed pod keeps its seat for 0.1 s), or under his call's marker (0x00794e3e):
-			// drawn with the soldiers below.
-			if (!(occupied || mine) || !rider.alive || rider.vehicle != vehicle.object
-				|| (!local && !g_mapCalls.icon(rider.id).empty())) {
+			if (!selection.showPlayerIcon(vehicle.object, me.id, g_mapCalls)) {
 				continue;
 			}
 			// His camera (player slot 0x1b4(0)) turns with the vehicle and his seat's yaw bundle, if it has one.
@@ -1532,7 +1491,7 @@ void updateMap(hud::HudManager& hud, const host::HudWorld& world, game::GameWorl
 			continue;
 		}
 		const bool local = player.id == me.id;
-		dice::hfe::menu::MateInput in = mateInput(player);
+		dice::hfe::menu::MateInput in = dice::hfe::menu::mateInput(player, me);
 		if (!local) {
 			in.call = g_mapCalls.icon(player.id);
 		}
