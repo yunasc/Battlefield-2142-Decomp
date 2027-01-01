@@ -2062,6 +2062,10 @@ void BotManager::update(float seconds)
 			// The SAI's choice of spawn point and kit (step 4 0x100a1a80 ->
 			// 0x100f0590), once a death (BotsSquad.cpp).
 			chooseRespawn(self);
+			// Its place and turn stay taken: a dead one is passed over (0x100c9586), a downed one stays in
+			// the list (0x100c5ea0), where retail runs its ManDown plan: the controls held at 0. Retail also
+			// gives a downed one its turns in the sense and think queues, which isn't done here.
+			bots.push_back(nullptr);
 			continue;
 		}
 		if (bot.spawnedAt < 0) {
@@ -2161,6 +2165,9 @@ void BotManager::update(float seconds)
 	}
 	std::vector<const GameWorld::PlayerInfo*> executed;
 	for (size_t i = 0; i < n; ++i) {
+		if (!bots[(m_cursor + i) % n]) {
+			continue;
+		}
 		const GameWorld::PlayerInfo& self = *bots[(m_cursor + i) % n];
 		Bot& bot = m_bots[self.id];
 		if (i < count) {
@@ -4689,7 +4696,7 @@ float BotManager::fireUrgency(Bot& bot, const GameWorld::PlayerInfo& self, const
 					score = std::max(score, 4.0f); // enhanced.botTitan: a Titan's gun at the enemy's (where it reaches, below)
 				}
 				float range = w.maxRange;
-				if (!m_settings.weapons.count(lower(gun)) && !m_titanGunWeapons.count(lower(gun))) {
+				if (!m_settings.weapons.count(lower(aiTemplateOf(gun))) && !m_titanGunWeapons.count(lower(gun))) {
 					// No weaponTemplate for the gun (the vehicles' ai/Weapons.ai
 					// not run, as in the tests; the shipped vehicles have one):
 					// any target, out to 100 m.
@@ -5061,7 +5068,7 @@ void BotManager::pickWeapon(Bot& bot, const GameWorld::PlayerInfo& self, const s
 		o.fireMode2 = fireMode(t) == 2;
 		o.minRange = w.minRange;
 		o.maxRange = w.maxRange;
-		if (gunning && !m_settings.weapons.count(lower(name))) {
+		if (gunning && !m_settings.weapons.count(lower(aiTemplateOf(name)))) {
 			o.strength = std::max(o.strength, 1.0f); // as the targets' loop: no weaponTemplate, any target to 100 m
 			o.maxRange = std::max(o.maxRange, 100.0f);
 		}

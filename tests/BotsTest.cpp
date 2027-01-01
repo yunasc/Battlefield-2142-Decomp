@@ -7071,6 +7071,134 @@ TEST(Bots_GunnerDrivesItsYawBundleByItsLookInput)
 	CHECK(std::fabs(std::remainder(yaw + hull - 35, 360.0f)) < 8);
 }
 
+// A seat gun's strength and range are its aiTemplate's weaponTemplate's, whatever the firearm's own name (the
+// shipped guns mostly differ: as_fav_Gun -> AS_FAV_MachineGun), and strength 0 is no weapon for that target
+// (AIDLL 0x100768af..0x10076a08 for the target, 0x10075450..0x1007546b for the weapon). Only without any AI
+// scripts does a seat gun count as strength 1 out to 100 m.
+TEST(Bots_SeatGunStrengthComesFromItsAiTemplate)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) {
+		return;
+	}
+	struct Result {
+		bool targeted = false;
+		int gunShots = 0, cannonShots = 0;
+	};
+	// A bot in a tank whose gun (Infantry 5, HeavyArmour 0, 60 m) names `ai`, eight seconds against an enemy ahead:
+	// on foot, or driving a HeavyArmour vehicle. `cannon`: also a HeavyArmour 2 gun on the alternate fire.
+	const auto run = [&](const char* ai, bool heavy, float distance, bool scripts = true, bool cannon = false) {
+		CarField field(gameDir);
+		field.templates.create("GenericProjectile", "bullet")->settings()["damage"] = "0";
+		field.templates.create("Soldier", "pac_light_soldier")->settings()["armor.maxHitPoints"] = "100";
+		field.addCar("heavy", "heavy_gun");
+		field.templates.find("heavy")->settings()["aiTemplate"] = "TestHeavy";
+		world::ObjectTemplate* tank = field.templates.create("PlayerControlObject", "tank");
+		for (const auto& [key, value] : field.templates.find("car")->settings()) {
+			tank->settings()[key] = value;
+		}
+		tank->settings()["seatInformation"] = "tank 0/0.5/0.4 0/0/0";
+		tank->settings()["aiTemplate"] = "TestTank";
+		tank->children().push_back({"car_entry", {-1.5f, 0, 0}, {}});
+		tank->children().push_back({"car_engine", {0, -0.44f, 0}, {}});
+		tank->children().push_back({"tank_turret", {0, 0.9f, 0}, {}});
+		world::ObjectTemplate* turret = field.templates.create("RotationalBundle", "tank_turret");
+		turret->settings()["inputToYaw"] = "PIMouseLookX";
+		turret->children().push_back({"tank_barrel", {0, 0.2f, 0.5f}, {}});
+		world::ObjectTemplate* barrel = field.templates.create("RotationalBundle", "tank_barrel");
+		barrel->settings()["inputToPitch"] = "PIMouseLookY";
+		barrel->settings()["minRotation"] = "0/-20/0";
+		barrel->settings()["maxRotation"] = "0/10/0";
+		const auto addGun = [&](const char* name, const char* aiTemplate, const char* input) {
+			barrel->children().push_back({name, {0, 0, 1}, {}});
+			world::ObjectTemplate* gun = field.templates.create("GenericFireArm", name);
+			gun->settings()["projectileTemplate"] = "bullet";
+			gun->settings()["velocity"] = "300";
+			gun->settings()["aiTemplate"] = aiTemplate;
+			gun->settings()["fire.fireInput"] = input;
+			gun->settings()["fire.roundsPerMinute"] = "120";
+			gun->settings()["ammo.magSize"] = "100";
+			gun->settings()["ammo.nrOfMags"] = "1";
+		};
+		addGun("tank_gun", ai, "PIFire");
+		if (cannon) {
+			addGun("tank_cannon", "TestCannon", "PIAltFire");
+		}
+		std::string out;
+		for (const char* line : {"aiTemplatePlugIn.create Physical TestHeavy_Physical", "aiTemplatePlugIn.setStrType HeavyArmour",
+				 "aiTemplate.create TestHeavy", "aiTemplate.addType ITGround", "aiTemplate.addPlugIn TestCar_Mobile",
+				 "aiTemplate.addPlugIn TestHeavy_Physical", "aiTemplatePlugIn.create Mobile TestTank_Mobile",
+				 "aiTemplatePlugIn.maxSpeed 12", "aiTemplatePlugIn.create Unit TestTank_Unit",
+				 "aiTemplatePlugIn.equipmentTypeName Tank", "aiTemplate.create TestTank", "aiTemplate.addType ITGround",
+				 "aiTemplate.addPlugIn TestTank_Mobile", "aiTemplate.addPlugIn TestTank_Unit",
+				 "weaponTemplate.create TestMachineGun", "weaponTemplate.setStrength Infantry 5",
+				 "weaponTemplate.setStrength HeavyArmour 0", "weaponTemplate.maxRange 60", "weaponTemplate.allowedDeviation 2",
+				 "weaponTemplate.create TestCannon", "weaponTemplate.setStrength HeavyArmour 2", "weaponTemplate.minRange 45",
+				 "weaponTemplate.maxRange 150", "weaponTemplate.allowedDeviation 2", "aiSettings.setBehaviourModifier Fire 7.5",
+				 "aiSettings.createBehaviourModifiers UnitWeights", "aiSettings.setBehaviourModifier Idle 1.0",
+				 "aiSettings.setBehaviourModifier Fire 1.0",
+				 "aiSettings.setVehicleBehaviour Tank Idle BBIdle BBPIdle2d 5 UCUnion UnitWeights",
+				 "aiSettings.setVehicleBehaviour Tank Fire BBFireInfantery BBPFireInfantery 4 UCUnion UnitWeights",
+				 "aiSettings.setVehicleDefaultBehaviour Tank Idle", "aiSettings.setViewDistance 200"}) {
+			field.console.execute(line, out);
+		}
+		if (std::string(ai) == "tank_gun") {
+			field.settings.weapons["tank_gun"] = field.settings.weapon("TestMachineGun");
+		}
+		if (!scripts) {
+			field.settings.weapons.clear();
+		}
+		const uint32_t id = field.objects.create(tank, {3, 1.2f, 0}, {0, 0, 0})->id();
+		const int bot = field.soldier("Bot", true, 0, 0);
+		field.ticks(90);
+		field.board(bot, 0);
+		CHECK(field.info(bot).vehicle == id && field.info(bot).seat == 0);
+		const int enemy = field.world->addPlayer("Enemy", 1, false);
+		field.world->spawnSoldier(enemy);
+		const physics::Vec3 at = field.info(bot).position + physics::Vec3 {0, 0, distance};
+		if (heavy) {
+			const uint32_t target = field.car("heavy", at.x, at.z);
+			field.ticks(60);
+			field.world->setSoldierPosition(field.info(enemy).soldier, {at.x - 3, 0, at.z});
+			field.board(enemy, 0);
+			CHECK(field.info(enemy).vehicle == target);
+		} else {
+			field.world->setSoldierPosition(field.info(enemy).soldier, {at.x, 0, at.z});
+		}
+		game::BotManager bots(*field.world, field.settings);
+		Result result;
+		for (int tick = 0; tick < 30 * 8; ++tick) {
+			field.ticks(1, &bots);
+			result.targeted = result.targeted || bots.target(bot) == enemy;
+		}
+		const auto shots = [&](int index) {
+			const game::FireArm* gun = field.world->seatFireArm(id, 0, index);
+			return gun ? 100 - gun->roundsInAll() : 0;
+		};
+		result.gunShots = shots(0);
+		result.cannonShots = cannon ? shots(1) : 0;
+		std::printf("  %s, %s at %.0f m%s%s: targeted %d, gun %d, cannon %d\n", ai, heavy ? "heavy" : "infantry", distance,
+			scripts ? "" : ", no scripts", cannon ? ", with a cannon" : "", result.targeted, result.gunShots, result.cannonShots);
+		return result;
+	};
+	for (const char* ai : {"TestMachineGun", "tank_gun"}) { // another name than the firearm's, and the same
+		const Result heavy = run(ai, true, 20);
+		CHECK(!heavy.targeted && heavy.gunShots == 0);
+		const Result infantry = run(ai, false, 20);
+		CHECK(infantry.targeted && infantry.gunShots > 0);
+		CHECK(!run(ai, false, 85).targeted); // past 1.2 x its 60 m, inside the stand-in's 100
+	}
+	// The weapon choice too: the cannon scores 0.02 inside its minRange, the machine gun nothing.
+	const Result both = run("TestMachineGun", true, 20, true, true);
+	CHECK(both.targeted && both.gunShots == 0);
+	const Result inReach = run("TestMachineGun", true, 50, true, true);
+	CHECK(inReach.cannonShots > 0 && inReach.gunShots == 0);
+	// An aiTemplate no script made: no weapon (0x100768b7). No scripts at all: the stand-in.
+	CHECK(!run("TestMissing", false, 20).targeted);
+	const Result bare = run("TestMissing", true, 20, false);
+	CHECK(bare.targeted && bare.gunShots > 0);
+}
+
 // The vehicle plan's move (0x100795a0: If NOT ObjectDistance [minRange,
 // 1.1 D] then MoveToObjectFinding 0x100cff90): a target nearer than the
 // move's near limit min(1.1 minRange, D) sends the driver off to a spot
@@ -8751,29 +8879,33 @@ TEST(Bots_TeamKillSaysSorry)
 	}
 }
 
+// An assault kit with a defibrillator for the EU side.
+static void defibrillatorKit(Field& f)
+{
+	f.templates.registerType(6, "Kit");
+	world::ObjectTemplate* defib = f.templates.create("GenericFireArm", "unl_defibrillator");
+	defib->settings()["itemIndex"] = "5";
+	defib->settings()["projectileTemplate"] = "shock";
+	defib->settings()["velocity"] = "60";
+	defib->settings()["ammo.magSize"] = "1";
+	defib->settings()["ammo.reloadTime"] = "0.6";
+	world::ObjectTemplate* shock = f.templates.create("GenericProjectile", "shock");
+	shock->settings()["damage"] = "1000";
+	shock->settings()["damageMandownSoldiers"] = "1";
+	shock->settings()["collision.resurrectDamage"] = "20000";
+	shock->settings()["collision.restoreHP"] = "120";
+	shock->settings()["timeToLive"] = "CRD_NONE/0.05/0/0";
+	world::ObjectTemplate* kit = f.templates.create("Kit", "EU_Assault");
+	kit->children().push_back({"eu_ar_rifle", {}, {}});
+	kit->children().push_back({"unl_defibrillator", {}, {}});
+}
+
 // Game event 7 (the soldier's revive, 0x00587b90 event 0x19 ->
 // 0x100c5f00): the revived bot says "thankyou" (8, channel 6) a second
 // later.
 TEST(Bots_RevivedBotSaysThankYou)
 {
-	Field field([](Field& f) {
-		f.templates.registerType(6, "Kit");
-		world::ObjectTemplate* defib = f.templates.create("GenericFireArm", "unl_defibrillator");
-		defib->settings()["itemIndex"] = "5";
-		defib->settings()["projectileTemplate"] = "shock";
-		defib->settings()["velocity"] = "60";
-		defib->settings()["ammo.magSize"] = "1";
-		defib->settings()["ammo.reloadTime"] = "0.6";
-		world::ObjectTemplate* shock = f.templates.create("GenericProjectile", "shock");
-		shock->settings()["damage"] = "1000";
-		shock->settings()["damageMandownSoldiers"] = "1";
-		shock->settings()["collision.resurrectDamage"] = "20000";
-		shock->settings()["collision.restoreHP"] = "120";
-		shock->settings()["timeToLive"] = "CRD_NONE/0.05/0/0";
-		world::ObjectTemplate* kit = f.templates.create("Kit", "EU_Assault");
-		kit->children().push_back({"eu_ar_rifle", {}, {}});
-		kit->children().push_back({"unl_defibrillator", {}, {}});
-	});
+	Field field(defibrillatorKit);
 	game::BotSettings settings;
 	game::BotManager bots(*field.world, settings);
 	CHECK(field.world->spawnPlayer(2) != nullptr);
@@ -8816,6 +8948,64 @@ TEST(Bots_RevivedBotSaysThankYou)
 	}
 	CHECK(thanks);
 	std::printf("  thankyou at %.2f s\n", at);
+}
+
+// A dead or downed bot keeps its place in the plan execution's round robin and its turn is used up, so the
+// others' turns stay where they were, and so are its own once it is revived (AIDLL 0x100c9204: the count is
+// the whole list's; 0x100c79f0, 0x100c5ea0: neither a death nor a man down takes the entry out; 0x100c9586:
+// a dead one is passed over, the cursor and the turns spent moving on).
+TEST(Bots_DeadBotKeepsItsTurn)
+{
+	enum Fate { Lives, Dies, GoesDown };
+	const auto turns = [](Fate fate) { // per frame, which of five bots executed; the middle one falls at frame 10
+		Field field(defibrillatorKit);
+		field.world->setManDownTime(fate == Dies ? 0.0f : 15.0f);
+		field.world->setSpawnTime(30);
+		game::BotSettings settings;
+		game::BotManager bots(*field.world, settings);
+		CHECK(field.world->spawnPlayer(2) != nullptr);
+		game::GameWorld::PlayerInfo info, me;
+		field.world->playerInfo(field.world->localPlayer(), me);
+		std::vector<int> ids;
+		for (int i = 0; i < 5; ++i) {
+			ids.push_back(field.soldier(2, true, me.position.x + (i == 2 ? 0 : 40.0f + 5 * i), me.position.z + 1));
+		}
+		std::vector<std::string> frames;
+		for (int frame = 0; frame < 60; ++frame) {
+			field.world->playerInfo(ids[2], info);
+			if (frame == 10 && fate != Lives) {
+				field.world->setHitPoints(info.soldier, 0);
+			}
+			game::SoldierInput input; // the medic: the paddles out, then a shock down at the body
+			input.selectItem = frame == 30 ? 5 : 0;
+			input.fire = frame > 30 && fate == GoesDown && !info.alive;
+			input.aimPitch = -58;
+			field.world->setPlayerInput(input);
+			field.world->tick(1 / 30.0f);
+			bots.update(1 / 30.0f);
+			std::string executed;
+			for (const int id : ids) {
+				field.world->playerInfo(id, info);
+				executed += !info.alive ? '-' : game::BotManagerTestAccess::bot(bots, id).skips == 0 ? 'x' : '.';
+			}
+			frames.push_back(executed);
+		}
+		return frames;
+	};
+	const auto lives = turns(Lives);
+	for (const Fate fate : {Dies, GoesDown}) {
+		const auto falls = turns(fate);
+		int away = 0, shifted = 0;
+		for (size_t frame = 0; frame < lives.size(); ++frame) {
+			away += falls[frame][2] == '-';
+			for (size_t i = 0; i < 5; ++i) {
+				shifted += falls[frame][i] != '-' && falls[frame][i] != lives[frame][i];
+			}
+		}
+		std::printf("  %s: away %d frames, %d turns shifted\n", fate == Dies ? "dead" : "down, revived", away, shifted);
+		CHECK(shifted == 0);
+		CHECK(fate == Dies ? away == 50 : away > 20 && falls.back()[2] != '-');
+	}
 }
 
 // AIMain's kick on a human's join (slot 7, 0x10056110): over the server's
