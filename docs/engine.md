@@ -2261,10 +2261,10 @@ picks the group as for the Titans (above); a hit with a giver sets the
 armour's `+0x250` by `0x006525f0`: the object's id (network id, else
 `+0x20`) & 0x7fffffff through the generator `0x0042b230` (two steps,
 ×0x5e30 and ×0x661f), h, gives ceil((((h | 0x80) >> 7) + 1) × 1.7881393e−7)
-= 3 for about a third of the objects; for them a hit taking over 0.2 ×
-armor.hitPoints (template slot `0x38`, `+0xc4`), or leaving over 0.25 ×,
-is spectacular, and the group started takes its spectacular list when it
-has one. Levels 0 and −100 are left in the world, the others follow the
+= 3 for about a third of the objects; for them a hit of over 0.25 ×
+armor.hitPoints (template slot `0x38`, `+0xc4`) is spectacular, or one with
+over 0.2 × between what it takes and what it leaves, and the group started
+takes its spectacular list when it has one. Levels 0 and −100 are left in the world, the others follow the
 vehicle. The wreck's hit points drain to −wreckHitPoints over
 timeToStayAsWreck (see the Titans), so the −1 … −99 groups (the aircraft's
 burning) start on the way and the −100 group as it goes. Rewritten for
@@ -2284,10 +2284,18 @@ gpm_sp or gpm_coop (AIDLL's slot 0x20 false: the level load's init,
 `0x004af290`) and the object mobile (as for the Titans); drained or its time up, it fades
 for timeToStayAfterDestroyed (`+0x15c`, 0) and goes (`0x00651db0`).
 canBeDestroyed 0 or a time of −1: it never drains. A spectacular death
-(the killing hit's `+0x250`): with destroyOnSpectacularDeath (`+0x165`)
-`0x00654120` sets `+0x251` instead of making a wreck, and the next update
+(`+0x250` as the death finds it): with destroyOnSpectacularDeath (`+0x165`)
+`0x00654120` sets `+0x251` and returns (`0x006541b2`): no wreck and no
+`armor.explosion*` blast; the next update
 (`0x00654d80`) starts the effects of the hit points now (`0x006549a0`) and
-removes the object; with hideChildrenOnSpectacularDeath (`+0x164`) the
+removes the object. The loss calls it (`0x006564c8`) before it sets its own
+hit's flag (`0x006564ef`), and the update ends by clearing it (`0x0065523d`),
+so it takes a spectacular hit before the killing one with no update between:
+as a rocket's hit and its own blast can be, not one hit alone, which leaves a
+wreck and its blast (`Body::struckSpectacular`). A hit of nothing leaves the flag as it is
+(`0x00656339`). The effects' list (`0x00655621`) and the hidden parts
+(`0x00651d00`) read the same flag; here they still go by the killing hit.
+With hideChildrenOnSpectacularDeath (`+0x164`) the
 wreck's render objects (`0x00651c60`, over the tree) give every mesh part
 after the first the zero matrix (`0x006ae320`): only the hull part shows
 (`GameWorld::partTransforms`). `addWreckArmorEffect` (template slot
@@ -10756,13 +10764,28 @@ Vehicles take damage through their armour settings:
   takes the place too, so the burn is no one's (`GameWorld::keepShooter`).
   What a burn takes is in the armour's damage lists as his, unless he sits
   in the vehicle (`0x005b8473`). The blast of a vehicle that burnt down is
-  no one's here. 1.51 sends every wreck's with the armour's giver
-  (`0x0065431b`) and team −1 (`0x00654342`), so friendly fire takes nothing
-  of it by his team; the damage routine then puts the wreck's own team in
-  (`0x004c0fdf`: the spawner's with `teamOnVehicle`, the crew being out by
-  then, `0x005c95b0`) and drops a giver of another (`0x005b76e4`). A vehicle
-  shot down still gives its blast to the shooter, with his team's friendly
-  fire: not done yet.
+  any wreck's:
+- **A wreck's own blast** (`armor.explosion*`, sent as the armour runs out,
+  `0x00654120`) has the giver the armour remembers (`0x0065431b`), no team
+  (`0x00654342`) and no instigator. As its damage is dealt the wreck's team
+  is put in (`0x004c0fc1`): the crew is out by then (`0x004cd390`), so it is
+  the spawner's with `teamOnVehicle`, else 0 (`+0xd0`, set as the vehicle is
+  made, `0x004ab99d`), or still the crew's when the last seat left has
+  `dontClearTeamOnExit` (`0x005c97af`). With no giver, each thing hit gives
+  its own last shooter (`0x004c106f`). On a wreck of no team, which most
+  are, the giver stays and friendly fire takes nothing, of his own side
+  either (`0x005b76e4`). On a wreck of a team, that team's men and vehicles
+  take the percentages of a direct hit (splash 0, `0x004c1217`) and a giver
+  of another team is dropped: no one's kill, and the last shooter of what it
+  hit stays who he was, the giver of that one's blast in turn. It never shows
+  the hit indicator (`0x005a9676`) and shakes as a blast with no instigator
+  (`0x005a70eb`; here it has no `armor.explosionForce` yet, so it shakes and
+  pushes nothing). A blast's hits are dealt together and the blasts of what
+  they wreck after them (`0x005a8d00`: in the next flush; here in the same
+  tick). `GameWorld::destroyVehicle`, `GameWorld::damage`. Not done: a
+  commander's asset and a prop keep the shooter's own friendly fire, a
+  soldier's own last shooter isn't kept, and the weapon named is the round's
+  (1.51 takes the one the victim's armour remembers, `0x004c1096`).
 - **Water:** the signed `armor.waterLevel` and `armor.deepWaterLevel` are
   added to the vehicle's position (`0x006527a3`): it is in water when
   `position.y + waterLevel` is under the water's height. The shipped -0.3
@@ -11288,6 +11311,19 @@ The drones' guns are run by auto controllers (`AI/AutoControllers.ai`):
   breadth-first search found first, so before this the shipped sentry
   drone never fired (`GameWorld::autoControlledGun`;
   `Drones_SentryShootsEnemies` with the siren in place).
+- **Its sound:** any firearm's. The shot (`0x005c4500` → `0x005c3cb0`)
+  plays the gun's DefaultSoundComp (`0x005dbdc0`) and asks nothing about who
+  holds the trigger or what the ammo component is (the recon drone's pulse
+  sounds too); the release (event 9, `0x005c1010` → `0x005db6c0`) ends an
+  automatic's loop. Here each round is a WeaponSoundEvent with no player
+  (`GameWorld::autoGunFired`), and GameAudio holds the loop with the
+  auto controller's trigger (`GameWorld::autoTriggerHeld`), each gun's its
+  own (`WeaponSoundEvent::gun`: a Titan has several of one weapon). Until
+  January 2027 the drones and the deployed sentry fired in silence, and a
+  Titan's automatic guns began their loop again every few rounds
+  (`Drones_SentryRoundsAreHeard`, `Drones_ReconPulsesAreHeard`,
+  `Drones_SentryFireLoopIsHeldWithItsTrigger`,
+  `Titan_AutoGunsOfOneWeaponLoopApart`).
 - **Deployed sentry gun (`SentryGun`):** the engineer's
   Unl_Deployer_Sentrygun sets down `eu_sentrygun`, a PlayerControlObject
   with `setAutoControllerTemplateName SentryGun`, which the same
@@ -11337,10 +11373,10 @@ The drones' guns are run by auto controllers (`AI/AutoControllers.ai`):
     - **useSiren** (`+0x14`; `0x100d8090` / `0x100d80f0`): PIAltFire is
       held for the plan's first second (from the target's taking). The
       siren on PIAltFire, Car_horn_Alt (a SingleFireComp), sounds once a
-      press: one horn as the target is taken, and one as the gun flips
-      out (the scan statement holds PIAltFire too). EMP cuts the input
-      (no horn). `GameWorld::autoControllerSiren` (its fire sound at the
-      gun, no player).
+      press and loops while it is held: one horn as the target is taken,
+      and one as the gun flips out (the scan statement holds PIAltFire
+      too). EMP cuts the input (no horn). `GameWorld::autoControllerSiren`
+      (its fire sound at the gun, no player).
     - **reportEnemiesToTeam** (`+0x21`; `0x100d7fa0` / `0x100d7ff0`): on
       the plan's first execution and every 5 s after (AIDLL's clock),
       IAIGame slot `0x68` (`0x00895ab0`) with the target's object from the
@@ -11360,10 +11396,25 @@ The drones' guns are run by auto controllers (`AI/AutoControllers.ai`):
       `Drones_SentrySirenAndReport`). A joined client hears it with no
       sender (the RadioMessage's sender 0xff), as the player isn't sent.
     - **sendFireWarning** (`+0`, "will add flashing icon to minimap when
-      firing", AutoControllers.ai says): nothing reads it. AIDLL reads the
-      template only through the bot's slot `0x288` (`0x100a3970`,
-      `+0x268`), and none of its 21 calls reads `+0`; BF2142.exe never
-      sees the template. It does nothing in the shipped game.
+      firing", AutoControllers.ai says): the auto controllers' manager
+      hands it out (slot `0x20`, `0x1004d360`) for the last bit of the
+      event below; with it the HUD gets `0x42` as a gun of the player's own
+      team starts and `0x43` as it stops (`0x00512e10` on the server,
+      `0x00512ee0` on a client). The rewrite doesn't send the bit or show
+      the icon yet.
+- **On joined clients:** the server's input filter (`0x005ca2e0`) sends
+  AutoControllerFire (`0x3b`; `0x00512c00`) as the gun's triggers change,
+  not each tick (the manager's slot `0x30`, `0x1004d410`, keeps the last
+  ones). The client's handler (`0x00512ee0` → `0x005b84e0`) gives its own
+  copy of the gun the press or the release (events 7, 9), which fires and
+  sounds as any gun's; on the server itself the event only posts the HUD
+  messages, so nothing sounds twice. Here: `GameWorld::autoFires`,
+  `HostedGame::sendAutoFires`, `net::AutoFireInfo`,
+  `GameWorld::remoteAutoFire` (`Drones_JoinedClientHearsTheSentry`,
+  `Drones_JoinedClientHearsTheReconPulses`). The client's copy makes the
+  sound and the muzzle flash, no rounds or tracers; a client that joins in
+  mid-burst hears the next one. The silos' and the vehicles' auto
+  controllers aren't sent yet.
 
 Under EMP above level 1 the sentry drone's auto controller (UAVDrone) has
 every input cut by the PlayerControlObject's filter (`0x005ca2e0`), the
@@ -18144,7 +18195,8 @@ commander's EMP strike firearm. The rewrite does this in
 `ObjectEffects::groundTrigger` with the ground probe, which gives no
 normal, so the effect stands upright and faces the bundle's forward.
 Event 0 itself is done too: GameWorld lists each vehicle weapon that
-fired a round (`takeObjectWeaponFires`), and ObjectEffects starts the
+fired a round (`takeObjectWeaponFires`), a drone's or a deployed sentry's
+gun among them (`GameWorld::autoGunFired`: e_muzz_sentry), and ObjectEffects starts the
 bundles under that weapon whose startOnEffects is 0 (`0x0061a4e0`: the
 muzzle flash and smoke). FireComp's list is the weapon's own children
 (`0x005f25f0`, from MultiFireComp's init `0x005d7200`), and every object

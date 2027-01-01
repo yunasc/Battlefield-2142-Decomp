@@ -539,7 +539,21 @@ public:
 		int fireMode = -1; // a seat gun's fire component mode (0 single, 1 burst, 2 automatic); -1 unknown
 		bool fireHeld = false; // ThrownFireComp state 2: pin-removal sample
 		int reloadState = 3; // whole magazine 3, incremental first/middle/last 4/5/6
+		// No player's (-1): which of a weapon's guns it is, each with its own
+		// sound component: its seat on the object, or a strike's asset. altFire:
+		// it is on PIAltFire (a sentry's siren).
+		int gun = -1;
+		bool altFire = false;
 	};
+	// Whether an auto controller holds that gun's trigger: its fire sound
+	// loops till it is let go (0x005c1010 -> 0x005db6c0).
+	bool autoTriggerHeld(uint32_t object, int gun, bool altFire) const;
+	// The drones and deployed sentries whose trigger is down, by object:
+	// PIFire 1, PIAltFire 2 (net::AutoFireInfo, a host's to its clients).
+	std::map<uint32_t, int> autoFires() const;
+	// A joined client's: the server's press or release, for its own copy of
+	// that object's gun, which sounds and flashes here (no rounds).
+	void remoteAutoFire(uint32_t object, bool fire, bool altFire);
 	std::vector<WeaponSoundEvent> takeWeaponSounds() { return std::exchange(m_weaponSounds, {}); }
 
 	RoundState state() const { return m_state; }
@@ -1721,8 +1735,9 @@ public:
 	// object's id (its network id, else +0x20; the rewrite's object id) & 0x7fffffff
 	// through the engine's two-step generator (0x0042b230), h, gives
 	// ceil((((h | 0x80) >> 7) + 1) x 1.7881393e-07) = 3 for about a third
-	// of the objects; for them a hit taking more than 0.2 x armor.hitPoints
-	// (slot 0x38, +0xc4), or leaving more than 0.25 x armor.hitPoints, is.
+	// of the objects; for them a hit of more than 0.25 x armor.hitPoints
+	// (slot 0x38, +0xc4) is, or one with more than 0.2 x armor.hitPoints
+	// between what it takes and what it leaves.
 	// The group a spectacular level starts is its addArmorEffectSpectacular
 	// list when it has one (0x00652190 / 0x006521b0), else its
 	// addArmorEffect list.
@@ -3516,6 +3531,7 @@ private:
 		float effectHitPoints = 0;
 		int effectLevel = kNoArmorEffect;
 		bool spectacular = false;
+		bool struckSpectacular = false; // +0x250 as a death finds it: a hit's since the armour's last update, not the killing one's
 		bool effectsAttached = false;
 		bool effectsSeen = false; // effectHitPoints set (its first look: the template's armor.hitPoints)
 		// The vehicle LOD's edges (indices into `points`) of its faces
@@ -3532,7 +3548,7 @@ private:
 		// The dontClearTeamOnExit (template +0x34f, read by 0x005c95b0 as a
 		// seat is left) of the seat last left: emptied, it keeps its team.
 		bool dontClearTeam = false;
-		// The armour's spectacular death (+0x250 at the killing hit) with
+		// The armour's spectacular death (+0x250) with
 		// hideChildrenOnSpectacularDeath (template +0x164, 0x00651c60): the
 		// mesh's parts after the first are hidden (zero matrices).
 		bool hideChildren = false;
@@ -4554,6 +4570,16 @@ private:
 	std::optional<PlayerInfo> m_joinedLocal; // setJoinedLocal
 	float m_cameraShake = 0;
 	uint32_t m_blastSelf = 0; // the object whose own blast explode() runs (its rays pass it)
+	int m_wreckTeam = -1; // the team of the wreck whose own blast explode() runs (0 none), -1 for any other blast
+	struct WreckBlast {
+		physics::Vec3 at;
+		ProjectileSettings settings;
+		int giver;
+		uint32_t object;
+		int team;
+	};
+	std::vector<WreckBlast> m_wreckBlasts; // of the vehicles the blast being dealt has wrecked: after it
+	bool m_dealingBlast = false;
 	void raise(const std::string& event, const ScriptArgs& args)
 	{
 		if (m_events) {
@@ -4601,8 +4627,9 @@ private:
 	// param_6: neither hurt nor pushed by it).
 	// `hitObject`: what the round hit (0x005e9300's param_2; the camera
 	// shake's own-object test).
+	// `wreckTeam`: a vehicle's wreck's own blast, and that wreck's team (0 none).
 	void explode(const physics::Vec3& at, const ProjectileSettings& settings, int attacker, float facing = 0,
-		uint32_t exclude = 0, uint32_t hitObject = 0, const physics::Vec3* up = nullptr);
+		uint32_t exclude = 0, uint32_t hitObject = 0, const physics::Vec3* up = nullptr, int wreckTeam = -1);
 	// Damage to an armoured round (ProjectileSettings::hitPoints): `amount`
 	// times the cell of `material` against its armour, 0.1 or less dropped
 	// (0x005a8900). Out of hit points it goes off in the next projectile
@@ -4725,7 +4752,7 @@ private:
 	void keepShooter(uint32_t object, int attacker);
 	std::string m_damageWeapon; // the weapon template of the round being stepped
 	bool m_damageAuto = false; // and its Projectile::autoController
-	bool m_burning = false; // a burn's loss is being taken (stepVehicleDamage), not a hit's
+	bool m_burning = false; // the next loss is a burn's (stepVehicleDamage), not a hit's
 	std::vector<std::unique_ptr<Player>> m_players; // by id
 	std::map<int, SpawnGroupInfo> m_spawnGroups;
 	std::map<std::pair<int, uint32_t>, int> m_spawnGroupIds;
@@ -4996,6 +5023,7 @@ private:
 		// (fire mode 2), else a tap, pressed on one execution and let go on
 		// the next (autoTrigger).
 		bool tapped = false;
+		bool pressed = false; // remoteAutoFire's press, until the next step
 		const ProjectileSettings* projectile = nullptr;
 		bool pulse = false;
 		float pulseDistance = 0; // pulse.viewDistance
@@ -5007,6 +5035,8 @@ private:
 	// The deployed sentry guns (a deployable with the SentryGun auto
 	// controller), by their deployed object.
 	std::vector<Drone> m_sentryGuns;
+	// A joined client's, while the server holds their triggers (remoteAutoFire).
+	std::vector<Drone> m_remoteAutoGuns;
 	// A vehicle seat whose PlayerControlObject names an auto controller (the
 	// spawn's 0x004a98c0 hands the root's seats to the manager, AIDLL
 	// 0x1004dba0): an AIDLL bot with its own AI player sits in it
@@ -5301,6 +5331,7 @@ private:
 	static void stepDroneParts(Drone& drone, float seconds);
 	physics::Vec3 carrierTargetOffset(const world::ObjectTemplate& carrier) const;
 	void stepSentryGuns(float seconds);
+	void stepRemoteAutoGuns(float seconds);
 	void registerSeatControllers(const world::Object& vehicle);
 	void stepSeatControllers(float seconds);
 	bool teammateInLineOfFire(const physics::Vec3& from, const physics::Vec3& to, int team, float discoverCloaked,
@@ -5309,6 +5340,8 @@ private:
 	// 0x00895ab0, from its player) and the siren's press.
 	void autoControllerReport(Drone& drone, const Player& target);
 	void autoControllerSiren(const Drone& drone);
+	void autoGunSound(const Drone& drone, const std::string& weapon, int fireMode, bool altFire = false);
+	void autoGunFired(const Drone& drone);
 	bool removeDrone(uint32_t object);
 	Drone* findDrone(uint32_t object);
 	bool isDrone(uint32_t object) const;

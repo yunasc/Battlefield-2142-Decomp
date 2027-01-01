@@ -1,5 +1,6 @@
 #include "AI/NavMesh.h"
 #include "Game/Bots.h"
+#include "GunEars.h"
 #include "TitanLevel.h"
 #include "World/TemplateFiles.h"
 
@@ -2536,6 +2537,83 @@ TEST(Titan_BotPodFromMolokaiPacArrayLandsWhereSteered)
 	CHECK(last.y > level.heightmaps.seaWaterLevel() + 1);
 }
 
+// Molokai, Titan mode: a transport 120 m up by the silo at -165/0, a rider's pod steered to
+// -200/40, behind a house 40 m high: it came down on the roof, 16-19 m off, with no way down.
+// Its place is one with no roof over the way there.
+TEST(Titan_BotPodsFromALowTransportClearTheRoofs)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	TitanLevel level(gameDir, "Molokai", 48, true, "mods/Project_Remaster_v17_Final", true, nullptr, "gpm_ti");
+	CHECK(level.loaded);
+	if (!level.loaded) return;
+	level.world->setWaterLevel(level.heightmaps.seaWaterLevel());
+	game::BotSettings settings;
+	loadAircraftAi(level, settings);
+	const bool enhanced = true;
+	settings.enhanced = &enhanced;
+	settings.botTitan = &enhanced;
+	game::BotManager bots(*level.world, settings);
+	std::vector<uint8_t> qtr, clb;
+	const std::string base = "Levels/Molokai/AIPathFinding/";
+	CHECK(level.files.readFile(base + "Infantry.qtr", qtr) && level.files.readFile(base + "Infantry.clb", clb));
+	auto mesh = ai::parseNavMesh(qtr, clb);
+	CHECK(mesh.has_value());
+	bots.setNavMesh(mesh ? &*mesh : nullptr);
+	const auto* titan = level.titan(2);
+	CHECK(titan != nullptr);
+	if (!titan) return;
+	uint32_t transport = 0;
+	for (const auto& v : level.world->vehicleList()) {
+		const world::Object* o = level.objects.find(v.object);
+		const physics::Vec3 local = level.world->titanToLocal(titan->object, v.position);
+		if (o && o->objectTemplate() && o->objectTemplate()->name() == "eu_at_spawn" && std::abs(local.x) < 40 && std::abs(local.z) < 100) {
+			transport = v.object;
+		}
+	}
+	CHECK(transport != 0);
+	if (!transport) return;
+	level.objects.find(transport)->setTeam(2);
+	int ids[4]; // its pilot, two gunners and a rider
+	game::GameWorld::PlayerInfo info;
+	for (int& id : ids) {
+		id = level.world->addPlayer("Seat", 2, true);
+		level.world->setSpawnVehicle(id, transport);
+		CHECK(level.world->spawnSoldier(id) && level.world->playerInfo(id, info) && info.vehicle == transport);
+	}
+	// Its pilot's sortie begun (3 s on the deck), flown to 55 m short of the place, then through it at 32 m/s
+	// on a whole second (a rider presses once a second, within 40 m of the silo's missile at -193/0).
+	const physics::Vec3 place {-155.4f, 121.7f, -9.0f}, before = place + physics::Vec3 {55, 0, 0};
+	bool rode = false, out = false, last = false;
+	physics::Vec3 from, spot;
+	for (int i = 0; i < 1200 && !out; ++i) {
+		CHECK(level.world->playerInfo(ids[0], info));
+		const physics::Vec3 to = before - info.position;
+		const float way = std::sqrt(physics::lengthSquared(to));
+		last = last || (way < 2 && i % 30 == 7); // 1.77 s before a whole one
+		if (i > 120) {
+			level.world->setBodyVelocity(transport, last ? physics::Vec3 {-32, 0, 0} : i < 180 ? physics::Vec3 {0, 30, 0} : to * std::min(2.0f, 90 / (way + 1)));
+		}
+		bots.update(1 / 30.0f);
+		level.run(1 / 30.0f);
+		const bool riding = level.world->ridingPod(ids[3]);
+		CHECK(level.world->playerInfo(ids[3], info));
+		if (riding && !rode) from = info.position;
+		if (riding) bots.podSpot(ids[3], spot); // (not yet on its first tick)
+		rode = rode || riding;
+		out = rode && !riding;
+	}
+	CHECK(out);
+	const float over = info.position.y - level.world->terrainHeight(info.position.x, info.position.z);
+	const float missed = std::hypot(info.position.x - spot.x, info.position.z - spot.z);
+	std::fprintf(stderr, "  molokai low transport: pod from %.0f %.0f %.0f steered to %.0f %.0f came down %.1f m off it, at %.0f %.0f %.0f, %.1f m over the ground\n",
+		from.x, from.y, from.z, spot.x, spot.z, missed, info.position.x, info.position.y, info.position.z, over);
+	CHECK(std::hypot(from.x - place.x, from.z - place.z) < 10 && std::abs(from.y - place.y) < 5); // this test's case
+	CHECK(over < 3);
+	CHECK(missed < 10);
+}
+
 // GameWorld::staticOver (podLanding's look down at a landing spot and 3 m round it): on
 // Molokai a transport's pod steered to 0/150, where the sight ray down meets nothing, came
 // down 1 m off on the frame there, 8 m over the ground (its vehicle LOD; the projectile LOD
@@ -3612,6 +3690,40 @@ TEST(Titan_AutoControllerKeepsToItsCameraLimits)
 		CHECK(c.highest < 35 ? high == 0 : high > 0);
 		CHECK(again > 0);
 	}
+}
+
+// The PAC Titan's two anti-aircraft guns are one weapon's (EU_AAcannon_Firearm_
+// Barrel), each with its own DefaultSoundComp: two loops at once, each held
+// with its own gun's trigger.
+TEST(Titan_AutoGunsOfOneWeaponLoopApart)
+{
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir || !test::runs("mods/Project_Remaster_v17_Final")) return;
+	AutoGunLevel guns(gameDir);
+	if (!guns.level.loaded) return;
+	TitanLevel& level = guns.level;
+	const uint32_t titan = level.world->titanOf(1);
+	physics::Vec3 from[2];
+	physics::Mat3 hull;
+	const char* names[2] = {"as_aacannon_00_hub", "as_aacannon_01_hub"};
+	for (int i = 0; i < 2; ++i) {
+		const int seat = guns.seat(1, names[i]);
+		CHECK(seat >= 0);
+		if (seat < 0 || !level.world->gunFrame(titan, seat, from[i], hull)) return;
+	}
+	const physics::Vec3 middle = (from[0] + from[1]) * 0.5f;
+	test::GunEars ears(*level.world, level.objects, level.templates, {"EU_AAcannon_Firearm_Barrel"});
+	// Over the quarter both take, 15 degrees up.
+	int both = 0;
+	guns.addTransport(2, middle + hull.transform({170, 65, -170}));
+	level.afterTick = [&] {
+		guns.hold();
+		both += ears.tick({middle.x, middle.y, middle.z}) == 2 ? 1 : 0;
+	};
+	level.run(16);
+	CHECK(both >= 30);
+	// A loop a burst, not one a round.
+	CHECK(ears.started["EU_AAcannon_Firearm_Barrel"] < 10);
 }
 
 // The yaws turn with the gun: the EU's eu_groundcanone3_03, a quarter turn
