@@ -8073,8 +8073,8 @@ struct EscapeRider {
 	int id = -1, seat = -1;
 	uint32_t soldier = 0;
 	const char* how = "aboard"; // or "pod", "foot"
-	int outTick = -1, downTick = -1;
-	bool dead = false;
+	int outTick = -1, firstContact = -1, downTick = -1;
+	bool dead = false, confirmed = false;
 	const char* on = "never down"; // surfaceUnder
 	float health = 0, hurt = 0, model = 0, downSpeed = 0;
 	physics::Vec3 from, velocity, at;
@@ -8144,8 +8144,10 @@ void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, con
 		}
 		riders.push_back(r);
 	}
-	int settled = -1;
-	for (int t = 0; t < 30 * 60 && (settled < 0 || t < settled + 90); ++t) { // 3 s more once all are down
+	// These flights share a level. Preserve the three seconds after first contact
+	// unless a survivor is still falling or has only just touched something.
+	int firstAllDown = -1;
+	for (int t = 0; t < 30 * 60; ++t) {
 		for (EscapeRider& r : riders) {
 			game::SoldierInput input;
 			if (r.dead || !level.world->playerInfo(r.id, info)) {
@@ -8167,13 +8169,13 @@ void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, con
 						input.strafe = std::clamp((want.x * std::cos(yaw) - want.z * std::sin(yaw)) / 8, -1.0f, 1.0f);
 					}
 				}
-			} else if (r.downTick < 0) {
+			} else if (r.firstContact < 0) {
 				continue; // falling: the bot opens its own parachute
 			}
 			level.world->setInput(r.id, input);
 		}
 		level.run(tick);
-		bool all = true;
+		bool all = true, supported = true;
 		for (EscapeRider& r : riders) {
 			if (r.dead) {
 				continue;
@@ -8184,7 +8186,7 @@ void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, con
 				continue;
 			}
 			if (info.vehicle == transport) {
-				all = false;
+				all = supported = false;
 				continue;
 			}
 			const bool pod = level.world->ridingPod(r.id);
@@ -8206,22 +8208,42 @@ void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, con
 			for (const auto& p : level.world->pods()) {
 				r.downSpeed = p.player == r.id ? p.velocity.y : r.downSpeed;
 			}
-			// Down on its feet, not merely out of the pod: one wrecked on a hull side lets its rider fall on.
+			// A single contact can set onGround (1.51, 0x006c468f), even when the
+			// rider falls again next tick. Keep the first contact for input timing,
+			// but discard the landing position whenever support is lost.
 			const physics::SoldierBody* body = level.world->soldierBody(r.id);
-			if (r.downTick < 0 && !pod && t > r.outTick && body && body->onGround() && !level.world->ridingParachute(r.id)) {
-				r.downTick = t;
-				r.at = info.position;
-				r.on = surfaceUnder(level, titan, r.soldier, r.at);
+			if (!pod && t > r.outTick && body && body->onGround() && !level.world->ridingParachute(r.id)) {
+				if (r.firstContact < 0) {
+					r.firstContact = t;
+				}
+				if (r.downTick < 0) {
+					r.downTick = t;
+					r.at = info.position;
+					r.on = surfaceUnder(level, titan, r.soldier, r.at);
+				}
+			} else {
+				r.downTick = -1;
+				r.on = "never down";
 			}
 			r.hurt = r.health - level.world->hitPoints(r.soldier);
-			all = all && r.downTick >= 0;
+			all = all && r.firstContact >= 0;
+			r.confirmed = r.downTick >= 0 && t > r.downTick;
+			supported = supported && r.confirmed;
 		}
-		settled = all ? (settled < 0 ? t : settled) : -1;
+		if (all && firstAllDown < 0) {
+			firstAllDown = t;
+		}
+		if (supported && firstAllDown >= 0 && t - firstAllDown + 1 >= 90) {
+			break;
+		}
 	}
 	int pods = 0, onDeck = 0, alive = 0, landed = 0;
 	for (const EscapeRider& r : riders) {
 		const physics::Vec3 to = nearestSpot(r.at);
-		landed += r.downTick >= 0;
+		landed += r.confirmed;
+		if (r.firstContact >= 0 && r.firstContact != r.downTick) {
+			std::fprintf(stderr, "    seat %d: first contact tick %d, final support tick %d\n", r.seat, r.firstContact, r.downTick);
+		}
 		if (r.dead) {
 			hurts.dead.push_back({std::string(label) + ", seat " + std::to_string(r.seat), r.soldier});
 		}
@@ -8242,7 +8264,7 @@ void escapeFlight(TitanLevel& level, game::BotManager& bots, HurtLog& hurts, con
 	CHECK(!riders.empty() && riders.size() == ids.size());
 	CHECK(pods > 0 && landed > 0);
 	for (const EscapeRider& r : riders) {
-		CHECK(r.dead || r.downTick >= 0 || std::strcmp(r.how, "aboard") == 0);
+		CHECK(r.dead || r.confirmed || std::strcmp(r.how, "aboard") == 0);
 		CHECK(r.dead || std::strcmp(r.on, "nothing") != 0);
 	}
 	clearEscape(level, transport, ids);
