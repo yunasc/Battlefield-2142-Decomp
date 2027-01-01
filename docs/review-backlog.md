@@ -915,7 +915,8 @@ before deciding whether the fix is a parity fix or an `enhanced.*` change.
   wandered the docks for its minute, then was given up off the mesh.
 - **Fix:** under `enhanced.botOffMesh`, the way up to the step nearest the car counts as gone
   by, the car steers for the farthest step within 12 m, and at the last step on 8 m past the
-  mesh's edge. Test `Bots_CerbereHarborFavReachesTheMesh`: seeds 0 and 1234 bring it onto the
+  mesh's edge. (Since then the choice of such a vehicle and the drive to the mesh are under
+  `botOffMesh` too, not `botRecovery`.) Test `Bots_CerbereHarborFavReachesTheMesh`: seeds 0 and 1234 bring it onto the
   mesh at 56-57 s and 158-232 m into the town; seed 7 gets within 4.4 m of the ramp's top,
   where its driver is lost in the fighting. Retail's bots still leave it.
 - **Open:** cars still stall a few seconds against Cerbere's Harbor commander-asset spawner

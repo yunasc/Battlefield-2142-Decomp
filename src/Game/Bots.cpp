@@ -5884,7 +5884,7 @@ float BotManager::changeUrgency(Bot& bot, const GameWorld::PlayerInfo& self, flo
 			continue;
 		}
 		if (m_vehicleNavMesh && mobile && m_vehicleNavMesh->findPolygon(toAi(vehicle.position)) < 0
-			&& !(m_settings.stuckRecovery() && !m_meshGaveUp.count(vehicle.object) && !wayToVehicleMesh(vehicle.position, vehicle.object).empty())) {
+			&& !(m_settings.offMeshWalk() && !m_meshGaveUp.count(vehicle.object) && !wayToVehicleMesh(vehicle.position, vehicle.object).empty())) {
 			continue; // not on the vehicle mesh
 		}
 		float f = std::max(0.0f, std::min(0.5f, (kReach * kReach - 0.8f * d2) / (kReach * kReach)) + 0.5f);

@@ -14655,7 +14655,14 @@ and the PAC Harbor and EU Command Center points off the mesh; its PAC bots all
 stood at their spawns. (The layout has no `ai/StrategicAreas.ai`, like every
 Cerbere layout but gpm_sp/gpm_coop 16; that is not the cause: the SAI then
 makes an area per control point, `ensureAreas`, and the PAC squads get their
-attack orders.) `enhanced.botOffMesh` gives every mode the grid walk. A
+attack orders.) `enhanced.botOffMesh` gives every mode the grid walk. It
+also has the bots take a ground vehicle parked off the vehicle mesh, which
+retail's BBChange passes over (see Change), when `wayToVehicleMesh` finds a
+way within 88 m, and drive it onto the mesh (`BotManager::driveToMesh`): the
+Remaster's Suez_Canal gpm_ti 48 leaves all five of the PAC base out
+(`Bots_SuezPacBoardsItsOffMeshVehicles`). The original's mesh there ends
+some 380 m from that base, so its bots still walk. (Until 2027-01-01 this was
+under `enhanced.botRecovery`.) A
 step's check costs six `lineOfSight` rays (each tests the dynamic bodies its segment passes near), so
 the searches are bounded for 64 bots: one search runs a tick over all bots
 and checks at most 40 steps not checked before; the checks are kept for a

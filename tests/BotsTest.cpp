@@ -10620,7 +10620,7 @@ TEST(Bots_TitanBoarderBoardsTheOtherApc)
 			const bool on = true;
 			settings.enhanced = &on;
 			settings.botTitan = &on;
-			settings.botRecovery = &on;
+			settings.botOffMesh = &on;
 			if (what == GaveUp) loadTitanAi(level, settings);
 			CHECK(world.spawnSoldier(driver) && world.spawnSoldier(person) && world.spawnSoldier(id));
 			stand(driver, {apcs[1]->position().x, apcs[1]->position().y, apcs[1]->position().z});

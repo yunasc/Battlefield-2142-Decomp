@@ -584,6 +584,8 @@ struct BotSettings {
 	// enhanced.botOffMesh, also read live: a soldier on foot where the level's infantry mesh doesn't reach
 	// (a 32- or 64-player layout's spawns and points beyond the mesh made for its 16 one) walks a terrain
 	// grid to it or back onto the mesh (groundWalk); not retail, whose follower finds no path and stands.
+	// And bots take a ground vehicle parked off the vehicle mesh, which retail's BBChange passes over
+	// (changeUrgency), and drive it onto the mesh (wayToVehicleMesh, driveToMesh).
 	const bool* botOffMesh = nullptr;
 	bool offMeshWalk() const { return enhanced && *enhanced && botOffMesh && *botOffMesh; }
 	// enhanced.botAsyncPaths, also read live: a Titan's fields (the ways to its consoles and core) are made
@@ -2431,7 +2433,7 @@ private:
 	bool titanBlocksSilos(const GameWorld::TitanInfo& own, const GameWorld::TitanInfo& enemy, const physics::Vec3& at,
 		int extraPoint, const std::vector<GameWorld::SiloInfo>& silos) const;
 	void titanCommandAssets(int team, const physics::Vec3& focus, bool silo);
-	// enhanced.botRecovery (not retail): a mod's vehicle mesh may stop short of a base's vehicle pads (Remaster's
+	// enhanced.botOffMesh (not retail): a mod's vehicle mesh may stop short of a base's vehicle pads (Remaster's
 	// Suez Titan layout leaves the fenced PAC base out). The way from such a spot to the mesh: a search over a 4 m
 	// grid within 90 m whose steps no obstacle crosses at hull height (fences count); empty for none. Kept by spot.
 	// (`ignore`: the vehicle itself. A spot with no way is tried again after 60 s: a parked vehicle may have been in it.

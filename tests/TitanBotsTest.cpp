@@ -4190,6 +4190,7 @@ TEST(Titan_BotApcDriverReachesItsLaunchPlace)
 		for (const bool enemy : {false, true}) {
 			SuezBots suez(gameDir, true, "mods/Project_Remaster_v17_Final", 3 - team, {296, 152.36f, 64});
 			if (!suez.level.loaded || !suez.vehicleMesh) return;
+			suez.bots->liveSettings().botOffMesh = &suez.enhanced; // the APC starts off the vehicle mesh (driveToMesh)
 			auto& world = *suez.level.world;
 			int driver = -1;
 			const uint32_t apc = podApc(suez, team, 254, -182, true, driver);

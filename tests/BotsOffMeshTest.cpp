@@ -33,7 +33,7 @@ double threadSeconds()
 struct LevelBots {
 	TitanLevel level;
 	game::BotSettings settings;
-	bool enhanced = true, offMesh = true, titan = false, asyncPaths = true;
+	bool enhanced = true, offMesh = true, recovery = true, titan = false, asyncPaths = true;
 	std::optional<ai::NavMesh> mesh, vehicleMesh;
 	std::optional<game::BotManager> bots;
 	std::vector<int> players;
@@ -41,8 +41,9 @@ struct LevelBots {
 	double botSeconds = 0, worstTick = 0;
 	std::vector<double> ticks; // each update's time
 	int botUpdates = 0, worstAt = 0;
-	LevelBots(const char* gameDir, const std::string& name, const char* mode, int size, bool walkOffMesh, bool titanPlay = false)
-		: level(gameDir, name, size, true, "mods/bf2142", true, nullptr, mode), offMesh(walkOffMesh), titan(titanPlay)
+	LevelBots(const char* gameDir, const std::string& name, const char* mode, int size, bool walkOffMesh, bool titanPlay = false,
+		const char* mod = "mods/bf2142")
+		: level(gameDir, name, size, true, mod, true, nullptr, mode), offMesh(walkOffMesh), titan(titanPlay)
 	{
 		CHECK(level.loaded);
 		if (!level.loaded) return;
@@ -76,6 +77,7 @@ struct LevelBots {
 		settings.viewDistance = 300;
 		settings.maxBots = 64; // as main with enhanced.singleplayBotCount: AIDefault.ai's 16 doesn't cap them
 		settings.enhanced = &enhanced;
+		settings.botRecovery = &recovery;
 		settings.botOffMesh = &offMesh;
 		settings.botTitan = &titan;
 		settings.botAsyncPaths = &asyncPaths;
@@ -443,12 +445,12 @@ TEST(Bots_AsyncPathsVerdunTitanSameRound)
 // Cerbere_Landing gpm_cq 32 puts PAC's one walker (CPNAME_CL_32_Harbor_Mech: as_heavy_mech) at the
 // Harbor, 13.4/36.1/-253.8, off both meshes made for the 16-player layout (the vehicle mesh's nearest
 // point 82 m north). Retail's BBChange (AIDLL 0x1006c520) passes over a ground vehicle whose spot on its
-// map has no polygon, so retail's bots leave it there. enhanced.botRecovery weighs it (a terrain way
+// map has no polygon, so retail's bots leave it there. enhanced.botOffMesh weighs it (a terrain way
 // from it to the vehicle mesh, wayToVehicleMesh) and a bot picks it, but the walker's origin stands
 // 3.3 m over the terrain, too high for the terrain grid's goal (groundWalk), so its would-be driver,
 // off the infantry mesh as well, stood at its spawn and the walker never fought (the playtest, with
 // --director-mode kills). enhanced.botOffMesh now walks the soldier to the ground under it: a bot gets
-// in, drives it onto the vehicle mesh (driveToMesh) and on into the fight.
+// in, drives it onto the vehicle mesh (driveToMesh) and on into the fight, without enhanced.botRecovery.
 TEST(Bots_CerbereWalkerJoinsTheFight)
 {
 	const char* gameDir = std::getenv("BF2142_GAME_DIR");
@@ -464,6 +466,7 @@ TEST(Bots_CerbereWalkerJoinsTheFight)
 			LevelBots round(gameDir, "Cerbere_Landing", "gpm_cq", 32, enhanced);
 			if (!round.level.loaded || !round.mesh) return;
 			round.enhanced = enhanced;
+			round.recovery = false;
 			auto& world = *round.level.world;
 			round.addBots(15);
 			round.addBots(1, 1); // 16 PAC, 15 EU: the playtest's 31 bots
@@ -521,11 +524,11 @@ TEST(Bots_CerbereWalkerJoinsTheFight)
 
 // Cerbere_Landing gpm_cq 32 also puts PAC's FAV (as_fav) at the Harbor, 104.4/36.7/-223.6, 74 m from the
 // vehicle mesh's nearest point. Retail's BBChange (AIDLL 0x1006c520: a candidate whose spot on its map has
-// no polygon, local_b8 == -1, goes on to LAB_1006d3da, the next) passes it over. enhanced.botRecovery
+// no polygon, local_b8 == -1, goes on to LAB_1006d3da, the next) passes it over. enhanced.botOffMesh
 // weighs it (a terrain way to the mesh, wayToVehicleMesh: west along the docks and up the ramp at
-// 33/-172) and, with botOffMesh walking a bot there, one gets in; but driveToMesh steered for the way's
+// 33/-172; without enhanced.botRecovery) and one walks there and gets in; but driveToMesh steered for the way's
 // next 4 m step: the car ran past each one, turned back for it and wandered the docks (seed 0: 86 m from
-// its spawn, parked 19 m short of the ramp's top) until the minute ran out. enhanced.botOffMesh now
+// its spawn, parked 19 m short of the ramp's top) until the minute ran out. It now
 // counts the way up to the step nearest the car as gone by, steers for the farthest step within 12 m and
 // on over the mesh's edge at the last: the FAV comes up the ramp onto the mesh and on into the town. (Seed
 // 7's driver reaches the ramp but is lost there in the fighting before its top.)
@@ -545,6 +548,7 @@ TEST(Bots_CerbereHarborFavReachesTheMesh)
 			LevelBots round(gameDir, "Cerbere_Landing", "gpm_cq", 32, enhanced);
 			if (!round.level.loaded || !round.mesh) return;
 			round.enhanced = enhanced;
+			round.recovery = false;
 			auto& world = *round.level.world;
 			round.addBots(15);
 			round.addBots(1, 1); // 16 PAC, 15 EU
@@ -597,6 +601,68 @@ TEST(Bots_CerbereHarborFavReachesTheMesh)
 	unsetenv("BF2142_BOT_SEED");
 }
 
+// Suez_Canal gpm_ti 48: the vehicle mesh leaves the fenced PAC base out, so each of its ground vehicles spawns off
+// it (the user's round: the whole PAC team ran past them, EU drove). Retail's BBChange passes such a vehicle over;
+// enhanced.botOffMesh has the bots take it and drive it onto the mesh, whatever enhanced.botRecovery says, and
+// botRecovery without it does not. EU's, on the mesh, are taken either way.
+TEST(Bots_SuezPacBoardsItsOffMeshVehicles)
+{
+	REMASTER_ONLY();
+	const char* gameDir = std::getenv("BF2142_GAME_DIR");
+	if (!gameDir) return;
+	struct Case {
+		bool enhanced, recovery, offMesh;
+	};
+	for (const Case c : {Case {false, true, true}, {true, false, false}, {true, true, false}, {true, false, true}, {true, true, true}}) {
+		LevelBots round(gameDir, "Suez_Canal", "gpm_ti", 48, c.offMesh, true, "mods/Project_Remaster_v17_Final");
+		if (!round.level.loaded || !round.mesh || !round.vehicleMesh) return;
+		round.enhanced = c.enhanced;
+		round.recovery = c.recovery;
+		auto& world = *round.level.world;
+		struct Parked {
+			int team;
+			bool boarded = false, reached = false;
+		};
+		const auto onVehicleMesh = [&](const physics::Vec3& p) { return round.vehicleMesh->findPolygon({p.x, p.y, p.z}) >= 0; };
+		std::map<uint32_t, Parked> parked;
+		for (const auto& v : world.vehicleList()) {
+			const world::Object* o = world.objects().find(v.object);
+			if (!o || !o->objectTemplate() || v.position.y - world.terrainHeight(v.position.x, v.position.z) > 5) continue; // a deck's
+			const std::string name = o->objectTemplate()->name();
+			for (const char* kind : {"tank", "apc", "fav", "mech"}) {
+				if (name.find(kind) == std::string::npos) continue;
+				parked[v.object] = {name.rfind("as_", 0) == 0 ? 1 : 2};
+				CHECK(onVehicleMesh(v.position) == (parked[v.object].team == 2));
+				break;
+			}
+		}
+		round.addBots(23);
+		round.level.runUntil(60, [&] {
+			for (const auto& v : world.vehicleList()) {
+				const auto p = parked.find(v.object);
+				if (p == parked.end()) continue;
+				for (const int rider : world.vehicleOccupants(v.object)) p->second.boarded = p->second.boarded || rider >= 0;
+				p->second.reached = p->second.reached || (p->second.boarded && onVehicleMesh(v.position));
+			}
+			return false;
+		});
+		int count[3] = {}, boarded[3] = {}, reached[3] = {};
+		for (const auto& [object, p] : parked) {
+			++count[p.team];
+			boarded[p.team] += p.boarded;
+			reached[p.team] += p.reached;
+		}
+		std::fprintf(stderr, "  enhanced %d, botRecovery %d, botOffMesh %d: PAC boarded %d of %d, %d on the mesh; EU %d of %d\n", c.enhanced,
+			c.recovery, c.offMesh, boarded[1], count[1], reached[1], boarded[2], count[2]);
+		CHECK(count[1] == 5 && count[2] == 5);
+		CHECK(boarded[2] >= 4);
+		if (c.enhanced && c.offMesh) {
+			CHECK(boarded[1] >= 4 && reached[1] >= 3);
+		} else {
+			CHECK(boarded[1] == 0 && reached[1] == 0);
+		}
+	}
+}
 
 // The spawn filter's bounds on Suez_Canal gpm_ti 48: which points `count` players put into a group take, in order.
 namespace {
